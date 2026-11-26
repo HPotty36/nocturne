@@ -233,6 +233,14 @@ class BuildTests(unittest.TestCase):
         with mock.patch.dict(build.STRINGS["ko"], {"menu": "방 목록"}):
             self.assertNotEqual(self.stamp(), stamp)
 
+    def test_page_carries_the_renew_rule(self):
+        # src/renew.js (tests/js/renew.test.js) inside both pages' script; the page asks it before loading itself again
+        rule = (helpers.ROOT / "src" / "renew.js").read_text(encoding="utf-8").strip()
+        for page in (self.html(), self.en()):
+            self.assertEqual(page.count(rule), 1)
+            self.assertIn("if (renewing || !renewDue(tried(), next, Date.now())) return;", page)
+            self.assertIn("if (note(next + ' ' + Date.now())) location.reload();", page)
+
     def test_back_shuts_the_viewer(self):
         # text only: the behaviour is checked in a browser
         html = self.html()

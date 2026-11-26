@@ -591,7 +591,7 @@ __ROOMS__
   function shut() {
     closing = false;
     lb.hidden = true;
-    if (renewing) location.reload();  // a newer site came out while the viewer was open
+    if (renewing) { renewing = false; look(); }  // a newer site came out while the viewer was open: load it now
     document.documentElement.classList.remove('lb-open');
     lbImg.removeAttribute('src');
     if (lastFocus && lastFocus.focus) lastFocus.focus();
@@ -657,17 +657,31 @@ __ROOMS__
   /* ---------- new photos: the build stamps the page (data-stamp) and writes the same stamp to version.txt. The
      page reads that file when it comes back into view, and once a minute while it is looked at; a different stamp
      means the site was built again (a photo went up, was changed or taken down), and the page loads itself again.
-     Not under an open viewer: then when it closes. A stamp is acted on once per tab, so a page that comes back
-     old (a slow network gives the copy on the device) does not load itself in circles. ---------- */
+     Not under an open viewer: then when it closes. The tab remembers the stamp it tried and when (sessionStorage;
+     where that is blocked, this history step's state, which a reload keeps): renewDue (src/renew.js, put in here
+     by the build) lets the same stamp be tried again only after a while, so a page that comes back old (a slow
+     network gives the copy on the device) neither stays old for good nor loads itself in circles. ---------- */
+  __RENEW__
   var stamp = document.documentElement.getAttribute('data-stamp');
   var renewing = false;
-  function renew(next) {
+  function tried() {
+    try { return sessionStorage.getItem('nocturne.stamp'); } catch (e) {}
+    return (history.state && history.state.stamp) || null;
+  }
+  function note(mark) {
+    try { sessionStorage.setItem('nocturne.stamp', mark); return true; } catch (e) {}
     try {
-      if (sessionStorage.getItem('nocturne.stamp') === next) return;
-      sessionStorage.setItem('nocturne.stamp', next);
-    } catch (e) { return; }  // nowhere to remember it: never risk a loop
-    if (lb.hidden) location.reload();
-    else renewing = true;
+      var state = {}, old = history.state || {};
+      for (var key in old) state[key] = old[key];
+      state.stamp = mark;
+      history.replaceState(state, '');
+      return true;
+    } catch (e) { return false; }  // nowhere to remember it: never risk a loop
+  }
+  function renew(next) {
+    if (renewing || !renewDue(tried(), next, Date.now())) return;
+    if (!lb.hidden) { renewing = true; return; }  // shut() loads the page again
+    if (note(next + ' ' + Date.now())) location.reload();
   }
   function look() {
     if (!stamp || document.hidden || !/^https?:$/.test(location.protocol)) return;

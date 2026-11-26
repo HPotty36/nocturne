@@ -149,7 +149,7 @@ def make_site(tmp):
 
     tmp = Path(tmp)
     (tmp / "src").mkdir(parents=True, exist_ok=True)
-    for name in ("template.html", "sw.js", "redirect.js"):
+    for name in ("template.html", "sw.js", "redirect.js", "renew.js"):
         shutil.copy(ROOT / "src" / name, tmp / "src" / name)
     shutil.copytree(ROOT / "icons", tmp / "icons", dirs_exist_ok=True)
     (tmp / "src" / "photos.json").write_text(photolib.dumps_data(SITE), encoding="utf-8", newline="\n")

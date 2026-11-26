@@ -207,7 +207,7 @@ def room_html(room, facts, lang, base, first):
             f'<div class="hang">{prints}\n</div></section>')
 
 
-def render_page(template, data, facts, lang, redirect, stamp):
+def render_page(template, data, facts, lang, redirect, renew, stamp):
     """The template filled for one language. Everything from photos.json is escaped on the way in.
 
     redirect is the text of src/redirect.js. Only the Korean page (the site root, which an installed app opens) carries
@@ -227,6 +227,7 @@ def render_page(template, data, facts, lang, redirect, stamp):
     values = {
         "__LANG__": lang,
         "__STAMP__": stamp,
+        "__RENEW__": renew,
         "__REDIRECT__": f"<script>{redirect}</script>" if lang == "ko" else "",
         "__DESCRIPTION__": esc(description.format(total=total)),
         "__TITLE__": esc(site["title"]),
@@ -323,8 +324,9 @@ def build(root, out=None):
 
     template = (root / "src" / "template.html").read_text(encoding="utf-8")
     redirect = (root / "src" / "redirect.js").read_text(encoding="utf-8").strip()
-    stamp = stamp_of({lang: render_page(template, data, facts, lang, redirect, "") for lang in PAGES})
-    pages = {lang: render_page(template, data, facts, lang, redirect, stamp) for lang in PAGES}
+    renew = (root / "src" / "renew.js").read_text(encoding="utf-8").strip()  # goes inside the page's script
+    stamp = stamp_of({lang: render_page(template, data, facts, lang, redirect, renew, "") for lang in PAGES})
+    pages = {lang: render_page(template, data, facts, lang, redirect, renew, stamp) for lang in PAGES}
     manifest = manifest_text(data["site"]["description"].format(total=total))
     photos = [{"thumb": facts[p["file"]]["thumb"], "full": facts[p["file"]]["full"]} for r in rooms for p in r["photos"]]
     cover = facts[data["cover"]]["full"] if data.get("cover") in facts else ""  # only a cover that is hung counts
