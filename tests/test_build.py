@@ -238,7 +238,11 @@ class BuildTests(unittest.TestCase):
         rule = (helpers.ROOT / "src" / "renew.js").read_text(encoding="utf-8").strip()
         for page in (self.html(), self.en()):
             self.assertEqual(page.count(rule), 1)
-            self.assertIn("if (renewing || !renewDue(tried(), next, Date.now())) return;", page)
+            self.assertIn("if (!renewDue(tried(), next, Date.now())) return;", page)
+            self.assertIn("return renewMark(function () { return sessionStorage.getItem('nocturne.stamp'); }, history.state);", page)
+            self.assertIn("if (!lb.hidden || (history.state && history.state.viewer)) { renewing = true; return; }", page)
+            self.assertIn("if (navigator.onLine === false) return;", page)
+            self.assertIn("clearTimeout(closeTimer);", page)
             self.assertIn("if (note(next + ' ' + Date.now())) location.reload();", page)
 
     def test_back_shuts_the_viewer(self):

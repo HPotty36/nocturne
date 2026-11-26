@@ -571,12 +571,13 @@ __ROOMS__
      it; with no such step (pushState refused), shut it here. Until that Back has landed a second 닫기 or click does
      nothing: going back again would leave the site. */
   var closing = false;
+  var closeTimer = 0;
   function close() {
     if (lb.hidden || closing) return;
     if (history.state && history.state.viewer) {
       closing = true;
       history.back();
-      setTimeout(function () { if (closing) shut(); }, 1000);  // no popstate came: shut it here
+      closeTimer = setTimeout(function () { if (closing) shut(); }, 1000);  // no popstate came: shut it here
     } else {
       shut();
     }
@@ -591,7 +592,10 @@ __ROOMS__
   function shut() {
     closing = false;
     lb.hidden = true;
-    if (renewing) { renewing = false; look(); }  // a newer site came out while the viewer was open: load it now
+    clearTimeout(closeTimer);
+    // a newer site came out while the viewer was open: load it now, unless this is still the viewer's step
+    // (shut by the timer below; the next minute's look loads it from the page's own step)
+    if (renewing && !(history.state && history.state.viewer)) { renewing = false; look(); }
     document.documentElement.classList.remove('lb-open');
     lbImg.removeAttribute('src');
     if (lastFocus && lastFocus.focus) lastFocus.focus();
@@ -658,15 +662,14 @@ __ROOMS__
      page reads that file when it comes back into view, and once a minute while it is looked at; a different stamp
      means the site was built again (a photo went up, was changed or taken down), and the page loads itself again.
      Not under an open viewer: then when it closes. The tab remembers the stamp it tried and when (sessionStorage;
-     where that is blocked, this history step's state, which a reload keeps): renewDue (src/renew.js, put in here
-     by the build) lets the same stamp be tried again only after a while, so a page that comes back old (a slow
-     network gives the copy on the device) neither stays old for good nor loads itself in circles. ---------- */
+     where that cannot be written, this history step's state, which a reload keeps): renewDue (src/renew.js, put
+     in here by the build) spaces the tries out, so a page that comes back old (a slow network gives the copy on
+     the device) neither stays old for good nor loads itself in circles. ---------- */
   __RENEW__
   var stamp = document.documentElement.getAttribute('data-stamp');
   var renewing = false;
   function tried() {
-    try { return sessionStorage.getItem('nocturne.stamp'); } catch (e) {}
-    return (history.state && history.state.stamp) || null;
+    return renewMark(function () { return sessionStorage.getItem('nocturne.stamp'); }, history.state);
   }
   function note(mark) {
     try { sessionStorage.setItem('nocturne.stamp', mark); return true; } catch (e) {}
@@ -679,8 +682,11 @@ __ROOMS__
     } catch (e) { return false; }  // nowhere to remember it: never risk a loop
   }
   function renew(next) {
-    if (renewing || !renewDue(tried(), next, Date.now())) return;
-    if (!lb.hidden) { renewing = true; return; }  // shut() loads the page again
+    if (!renewDue(tried(), next, Date.now())) return;
+    // not under the viewer, nor on its history step (a reload there would open the photo again): shut() looks
+    // again once the viewer's step is left, and so does the next minute
+    if (!lb.hidden || (history.state && history.state.viewer)) { renewing = true; return; }
+    if (navigator.onLine === false) return;  // the network just went: keep the page that is showing
     if (note(next + ' ' + Date.now())) location.reload();
   }
   function look() {
