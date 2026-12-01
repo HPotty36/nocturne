@@ -30,10 +30,12 @@ queued, whose Claude pass drafts it in a moment (e4b would take it only after mi
 1 when at least one hit an error (photos it published still count).
 """
 import argparse
+import concurrent.futures
 import logging
 import os
 import sys
 import tempfile
+import threading
 import traceback
 from datetime import datetime, timezone
 from pathlib import Path
@@ -53,6 +55,7 @@ UNREADABLE = "사진을 읽을 수 없어요"
 CRASHED = "AI 처리 중 문제가 생겼어요"
 NO_CLAUDE_KEY = "Claude API 키가 없어서 Claude 단계를 건너뛰어요"
 RELEASE_SKIP_SECONDS = 1800  # how long the PC leaves an item alone after handing it back
+CLAUDE_AT_ONCE = 3  # photos the Claude pass drafts at the same time (GitHub writes stay one at a time)
 AI_FAILURES = ("release", "handoff", "fail")  # what a worker does with an item its AI gave up on
 _CLAIMED = {"pc": "PC가 맡음", "github": "GitHub가 맡음"}
 _CLAIM_KEYS = ("status", "by", "claimed_at")  # these tell one claim (or its failure record) from another
@@ -108,6 +111,9 @@ class Worker:
         self.released = {}  # queue items this worker handed back after its AI gave up -> when; left alone for a while
         self.handoffs = {}  # queue items this worker handed off to the next pass -> why (the error written in item.json)
         self._items = {}   # queue folder -> (folder sha, its item.json or None), so an unchanged item is not read again
+        # GitHub writes go one at a time, also while several photos are drafted at once (main, the Claude pass):
+        # commits made side by side on main would only push each other off and start over
+        self._writing = threading.Lock()
 
     # --- the queue ---
 
@@ -255,7 +261,7 @@ class Worker:
         else:
             message = f"사진 게시: {draft['title']}"
         try:
-            published = self.gh.commit_files(REPO, message, build)
+            published = self._commit(message, build)
         except photolib.PhotoError as err:  # the name is taken, or the drafted room is gone
             return self._fail(name, claimed, str(err))
         return "published" if published else "skipped"
@@ -268,7 +274,8 @@ class Worker:
         """
         path = _item_path(name)
         try:
-            self.gh.put_json(REPO, path, claimed, sha=sha, message=f"대기열: {name} {_CLAIMED[self.by]}")
+            with self._writing:
+                self.gh.put_json(REPO, path, claimed, sha=sha, message=f"대기열: {name} {_CLAIMED[self.by]}")
             return True
         except Conflict:
             return False
@@ -291,7 +298,7 @@ class Worker:
                 return {}
             return {path: dump_json(queue_items.fail(claimed, error))}
 
-        if self.gh.commit_files(REPO, f"대기열: {name} AI 실패", build) is None:
+        if self._commit(f"대기열: {name} AI 실패", build) is None:
             log.warning("대기열: %s 실패를 기록하지 않았어요 (다른 쪽이 맡았거나 이미 없음): %s", name, error)
         return "failed"
 
@@ -323,10 +330,15 @@ class Worker:
                 return {}
             return {path: dump_json(queue_items.release(claimed, note))}
 
-        if self.gh.commit_files(REPO, message, build) is None:
+        if self._commit(message, build) is None:
             log.warning("대기열: %s 돌려놓지 않았어요 (다른 쪽이 맡았거나 이미 없음): %s", name, note)
             return False
         return True
+
+    def _commit(self, message, build):
+        """gh.commit_files on the repository, one write at a time (see _writing)."""
+        with self._writing:
+            return self.gh.commit_files(REPO, message, build)
 
     def _draft(self, source, stem, data, grayscale, model):
         """Draft from the repository image `source`, copied to workdir/<stem>.jpg while the model looks at it.
@@ -378,7 +390,7 @@ class Worker:
             return {DATA: photolib.dumps_data(current)}
 
         title = draft["title"] if "title" in target["ai"]["fields"] else target["title"]
-        if self.gh.commit_files(REPO, f"AI 설명 개선: {title}", build) is None:
+        if self._commit(f"AI 설명 개선: {title}", build) is None:
             return ("changed", file)
         return ("upgraded", file)
 
@@ -444,15 +456,19 @@ def main(argv=None):
             _set_output(names=",".join(names))
             return 0
         published, broken, done = 0, False, set()
+        # Claude answers several photos at once about as fast as one; Ollama on one runner only gets slower per photo
+        at_once = CLAUDE_AT_ONCE if args.ai == "claude" else 1
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=at_once)
         try:
             # The Claude pass looks again after each round, so a photo uploaded while it runs is Claude's too (the admin
             # page commits a batch one photo at a time). Each item is taken at most once per pass, so the loop ends.
             # The Ollama pass takes one round: draft.yml gives it, with --only, what was left when the check ran.
+            # A round's photos are drafted side by side (at_once) and reported in upload order.
             while names := [name for name in worker.takeable() if name not in done and (only is None or name in only)]:
-                for name in names:
-                    done.add(name)
+                done.update(names)
+                for name, run in [(name, pool.submit(worker.process, name)) for name in names]:
                     try:
-                        result = worker.process(name)
+                        result = run.result()
                     except GitHubError as err:  # the item waits for the stale rule; the others still get their turn
                         print(f"error: {name}: {err}", file=sys.stderr)
                         broken = True
@@ -469,6 +485,7 @@ def main(argv=None):
                 if args.ai != "claude":
                     break
         finally:
+            pool.shutdown(wait=True, cancel_futures=True)  # one not started is left untouched; none is left half done
             _set_output(published=published)  # the site rebuild step needs it even after a crash
         if args.ai == "claude" and not broken:
             _set_output(done=1)  # the check for the e4b pass may leave fresh uploads to the next Claude pass

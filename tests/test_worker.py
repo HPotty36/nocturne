@@ -5,6 +5,8 @@ import json
 import os
 import shutil
 import tempfile
+import threading
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1023,6 +1025,70 @@ class MainTests(FakeRepo, unittest.TestCase):
     def test_only_is_for_run(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             self.run_main("--by", "github", "--check", "--only", "a")
+
+    # --- the Claude pass drafts several photos at once; GitHub writes stay one at a time ---
+
+    def test_the_claude_pass_drafts_several_photos_at_once(self):
+        names = ["p0", "p1", "p2"]
+        for n, name in enumerate(names):
+            self.put_item(name, uploaded_at=queue_items.iso(UPLOADED + timedelta(seconds=n)))
+        together = threading.Barrier(worker.CLAUDE_AT_ONCE, timeout=5)  # one at a time, the first call would wait in vain
+        class Together(FakeClaude):
+            def __call__(self, *a, **kw):
+                together.wait()
+                return super().__call__(*a, **kw)
+        code, printed, output = self.run_main("--by", "github", "--run", "--ai", "claude", claude=Together())
+        self.assertEqual((code, output), (0, "earlier=1\npublished=3\ndone=1\n"))
+        self.assertEqual(printed.splitlines(), [f"published: {name}" for name in names])  # in upload order
+        for name in names:
+            self.assertEqual((photolib.find_photo(self.photos(), name)[1]["title"], self.queue_files(name)), ("클로드 초안", []))
+        self.assertEqual(self.messages(6).count("사진 게시: 클로드 초안"), 3)
+
+    def test_github_writes_stay_one_at_a_time(self):
+        for n in range(4):
+            self.put_item(f"p{n}", uploaded_at=queue_items.iso(UPLOADED + timedelta(seconds=n)))
+        busy, most, lock = [0], [0], threading.Lock()
+        def one_at_a_time(write):
+            def counted(self_, *a, **kw):
+                with lock:
+                    busy[0] += 1
+                    most[0] = max(most[0], busy[0])
+                try:
+                    time.sleep(0.02)  # room for another write to slip in
+                    return write(self_, *a, **kw)
+                finally:
+                    with lock:
+                        busy[0] -= 1
+            return counted
+        with mock.patch.object(GitHub, "put_json", one_at_a_time(GitHub.put_json)), \
+                mock.patch.object(GitHub, "commit_files", one_at_a_time(GitHub.commit_files)):
+            code, _, output = self.run_main("--by", "github", "--run", "--ai", "claude", claude=FakeClaude())
+        self.assertEqual((code, output.splitlines()[-2:], most[0]), (0, ["published=4", "done=1"], 1))
+
+    def test_the_ollama_pass_drafts_one_photo_at_a_time(self):
+        # one model on one runner: asking it for several at once only makes each slower
+        for n in range(3):
+            self.put_item(f"p{n}", uploaded_at=queue_items.iso(UPLOADED + timedelta(seconds=n)))
+        busy, most, lock = [0], [0], threading.Lock()
+        def drafter(*a, **kw):
+            with lock:
+                busy[0] += 1
+                most[0] = max(most[0], busy[0])
+            time.sleep(0.05)
+            with lock:
+                busy[0] -= 1
+            return FakeAI()(*a, **kw)
+        code, printed, _ = self.run_main("--by", "github", "--run", "--ai", "ollama", drafter=drafter)
+        self.assertEqual((code, printed.splitlines(), most[0]), (0, ["published: p0", "published: p1", "published: p2"], 1))
+
+    def test_one_photo_failing_on_github_leaves_the_others_drafted_at_the_same_time(self):
+        self.put_item("a"); self.put_item("b", uploaded_at=queue_items.iso(UPLOADED - timedelta(seconds=10)))  # b goes first
+        self.fake.fail_next("GET", f"/repos/{R}/contents/queue/b/thumb.jpg", 500, times=5)
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            code, printed, output = self.run_main("--by", "github", "--run", "--ai", "claude", claude=FakeClaude())
+        self.assertEqual((code, output), (1, "earlier=1\npublished=1\n"))
+        self.assertTrue(errors.getvalue().startswith("error: b: GitHub 500"), errors.getvalue())
+        self.assertEqual((printed, self.queue_files("a")), ("published: a\n", []))
 
     # --- after a Claude pass that finished: e4b gets only what Claude handed off ---
 
