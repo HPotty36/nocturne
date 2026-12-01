@@ -1,6 +1,6 @@
 name: Draft
 
-# 올린 사진을 GitHub가 바로 맡는다. 먼저 Claude가 초안을 쓰고 게시하고,
+# 올린 사진을 GitHub가 바로 맡는다. 먼저 Claude가 초안을 쓰고 게시하고 (게시하면 바로 사이트를 다시 만든다),
 # Claude가 못 쓴 사진만 같은 실행 안에서 e4b(Ollama)가 이어서 쓴다.
 # PC 도우미는 올린 지 5분이 지나도 아무도 맡지 않은 사진을 가져간다.
 on:
@@ -58,6 +58,14 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: python scripts/worker.py --by github --run --ai claude
 
+      # Claude가 게시한 사진은 대표 사진 고르기를 기다리지 않고 바로 사이트에 올린다
+      # (GITHUB_TOKEN으로 만든 push는 다른 워크플로를 시작하지 않으므로 직접 부른다. 대표가 바뀌면 맨 끝에서 한 번 더)
+      - name: Claude가 게시한 사진으로 사이트 다시 만들기
+        if: ${{ !cancelled() && steps.claude.outputs.published != '' && steps.claude.outputs.published != '0' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run site.yml --ref main
+
       # 전시 중인 사진이 바뀌었으면 Claude가 대표 사진과 자를 중심을 다시 고른다 (사람이 고른 대표는 중심만 정한다).
       # 키가 없으면 아무것도 하지 않는다. Ollama를 내려받기 전이라 키가 Ollama가 도는 동안의 단계에 닿지 않는다.
       # e4b나 PC가 게시한 사진은 다음 실행(30분마다)에서 반영된다. 실패해도 대표는 그대로 두고 실행은 이어진다
@@ -69,12 +77,15 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: python scripts/cover.py
 
-      # Claude가 못 쓴 사진(키가 없을 때는 전부)이 남았을 때만 아래 Ollama 단계들이 돈다
+      # Claude가 못 쓴 사진(키가 없을 때는 전부)이 남았을 때만 아래 Ollama 단계들이 돈다.
+      # Claude 단계가 끝까지 돌았으면(done=1) Claude가 넘긴 사진만 찾는다: 그 뒤에 올라온 사진은 e4b가 아니라
+      # 그 사진의 올림 push로 이미 줄 서 있는 다음 실행의 Claude 단계가 곧 쓴다 (Ollama 준비에만 몇 분이 든다)
       - name: 남은 사진 찾기
         id: check
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: python scripts/worker.py --by github --check
+          CLAUDE_DONE: ${{ steps.claude.outputs.done }}
+        run: python scripts/worker.py --by github --check ${CLAUDE_DONE:+--after-claude}
 
       - name: Ollama v0.35.1 내려받기
         if: steps.check.outputs.names != ''
@@ -138,10 +149,10 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: python scripts/worker.py --by github --run --ai ollama --only "${{ steps.check.outputs.names }}"
 
-      # GITHUB_TOKEN으로 만든 push는 다른 워크플로를 시작하지 않으므로 직접 부른다
-      # (Claude 단계나 e4b 단계 중 하나라도 게시했거나, 대표 사진이나 그 중심이 바뀌었으면)
+      # e4b 단계가 게시했거나, 대표 사진이나 그 중심이 바뀌었으면 사이트를 한 번 더 만든다
+      # (Claude가 게시한 사진은 위에서 이미 올렸다)
       - name: 사이트 다시 만들기
-        if: ${{ !cancelled() && ((steps.claude.outputs.published != '' && steps.claude.outputs.published != '0') || (steps.run.outputs.published != '' && steps.run.outputs.published != '0') || steps.cover.outputs.changed == '1') }}
+        if: ${{ !cancelled() && ((steps.run.outputs.published != '' && steps.run.outputs.published != '0') || steps.cover.outputs.changed == '1') }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run site.yml --ref main

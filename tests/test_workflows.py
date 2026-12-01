@@ -71,7 +71,8 @@ class WorkflowTests(unittest.TestCase):
     def test_draft_steps_run_claude_first_then_ollama_for_what_is_left(self):
         t = self.text(".github/workflows/draft.yml")
         self.assertEqual(re.findall(r"^      - name: (.+)$", t, re.M),
-                         ["Claude SDK 설치", "Claude로 초안 쓰고 게시", "대표 사진 고르기", "남은 사진 찾기", "Ollama v0.35.1 내려받기",
+                         ["Claude SDK 설치", "Claude로 초안 쓰고 게시", "Claude가 게시한 사진으로 사이트 다시 만들기", "대표 사진 고르기",
+                          "남은 사진 찾기", "Ollama v0.35.1 내려받기",
                           "모델 폴더 캐시 불러오기",
                           "Ollama 서버 켜기", "모델 내려받기", "모델 폴더 캐시 저장", "e4b로 초안 쓰고 게시",
                           "사이트 다시 만들기"])
@@ -87,8 +88,11 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("if:", cover)  # it runs on every trigger: photos published by e4b or the PC are picked up later
         check = self.step(t, "남은 사진 찾기")
         self.assertIn("id: check", check)
-        self.assertIn("run: python scripts/worker.py --by github --check", check)
         self.assertNotIn("--ai", check)
+        # after a Claude pass that finished, e4b gets only what Claude handed off: an upload that landed after the pass
+        # looked for the last time waits a moment for the run its push queued, not minutes for Ollama
+        self.assertIn("CLAUDE_DONE: ${{ steps.claude.outputs.done }}", check)
+        self.assertIn("run: python scripts/worker.py --by github --check ${CLAUDE_DONE:+--after-claude}", check)
         # nothing left for Ollama: it is not downloaded, cached, started or run
         for name in ("Ollama v0.35.1 내려받기", "모델 폴더 캐시 불러오기", "Ollama 서버 켜기", "모델 내려받기",
                      "모델 폴더 캐시 저장", "e4b로 초안 쓰고 게시"):
@@ -104,10 +108,18 @@ class WorkflowTests(unittest.TestCase):
         t = self.text(".github/workflows/draft.yml")
         self.assertIn("steps.check.outputs.names != ''", t)
         # published photos still trigger a rebuild when another item errored
-        self.assertIn("if: ${{ !cancelled() && ((steps.claude.outputs.published != '' && steps.claude.outputs.published != '0')"
-                      " || (steps.run.outputs.published != '' && steps.run.outputs.published != '0')"
-                      " || steps.cover.outputs.changed == '1') }}", t)
-        self.assertIn("if: ${{ !cancelled()", self.step(t, "사이트 다시 만들기"))
+        self.assertIn("if: ${{ !cancelled() && ((steps.run.outputs.published != '' && steps.run.outputs.published != '0')"
+                      " || steps.cover.outputs.changed == '1') }}", self.step(t, "사이트 다시 만들기"))
+    def test_the_site_is_rebuilt_as_soon_as_claude_publishes(self):
+        # the photos go up without waiting for the cover pick; a cover it changes is rebuilt at the end
+        t = self.text(".github/workflows/draft.yml")
+        early = self.step(t, "Claude가 게시한 사진으로 사이트 다시 만들기")
+        self.assertIn("if: ${{ !cancelled() && steps.claude.outputs.published != '' && steps.claude.outputs.published != '0' }}",
+                      early)
+        self.assertIn("GH_TOKEN: ${{ github.token }}", early)
+        self.assertIn("run: gh workflow run site.yml --ref main", early)
+        self.assertLess(t.index("- name: Claude로 초안 쓰고 게시"), t.index("- name: Claude가 게시한 사진으로"))
+        self.assertLess(t.index("- name: Claude가 게시한 사진으로"), t.index("- name: 대표 사진 고르기"))
     def test_draft_model_cache_saved_right_after_pull(self):
         t = self.text(".github/workflows/draft.yml")
         for s in ("actions/cache/restore@", "actions/cache/save@", "steps.cache.outputs.cache-hit != 'true'"):
@@ -122,11 +134,13 @@ class WorkflowTests(unittest.TestCase):
         self.assertGreater(t.index("concurrency:"), t.index("jobs:"))
         self.assertGreater(t.index("concurrency:"), t.index("if: github.event_name != 'push'"))
         self.assertLess(t.index("concurrency:"), t.index("runs-on:"))
-    def test_draft_gh_token_only_on_rebuild_step(self):
+    def test_draft_gh_token_only_on_rebuild_steps(self):
         t = self.text(".github/workflows/draft.yml")
-        self.assertEqual(t.count("GH_TOKEN"), 1)
-        self.assertGreater(t.index("GH_TOKEN"), t.index("!cancelled()"))
-        self.assertLess(t.index("GH_TOKEN"), t.index("gh workflow run site.yml"))
+        self.assertEqual(t.count("GH_TOKEN"), 2)
+        for name in ("Claude가 게시한 사진으로 사이트 다시 만들기", "사이트 다시 만들기"):
+            step = self.step(t, name)
+            self.assertLess(step.index("!cancelled()"), step.index("GH_TOKEN"), name)
+            self.assertLess(step.index("GH_TOKEN"), step.index("gh workflow run site.yml"), name)
         self.assertIn("GITHUB_TOKEN: ${{ github.token }}", t)
     def step(self, t, name):
         """The text of the draft step called `name`, up to the next step."""
@@ -163,8 +177,9 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn("env:\n          GITHUB_TOKEN: ${{ github.token }}\n          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}",
                           self.step(t, name), name)
         self.assertNotIn("ANTHROPIC", t[t.index("- name: 남은 사진 찾기"):])
-        for name in ("남은 사진 찾기", "Ollama v0.35.1 내려받기", "모델 폴더 캐시 불러오기", "Ollama 서버 켜기",
-                     "모델 내려받기", "모델 폴더 캐시 저장", "e4b로 초안 쓰고 게시", "사이트 다시 만들기"):
+        for name in ("Claude가 게시한 사진으로 사이트 다시 만들기", "남은 사진 찾기", "Ollama v0.35.1 내려받기",
+                     "모델 폴더 캐시 불러오기", "Ollama 서버 켜기", "모델 내려받기", "모델 폴더 캐시 저장", "e4b로 초안 쓰고 게시",
+                     "사이트 다시 만들기"):
             self.assertNotIn("ANTHROPIC", self.step(t, name), name)
         # the model names are not secrets: the job env carries both, so changing a model is one line
         self.assertIn("NOCTURNE_CLAUDE_MODEL: claude-opus-5-5", job_env)

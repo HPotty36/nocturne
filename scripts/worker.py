@@ -16,13 +16,17 @@ The PC helper also lets the PC model rewrite text that e4b wrote (upgrade_one, c
 text by Claude or by the PC model itself, a field a person edited or the room.
 
     python scripts/worker.py --by github --check [--ai claude]               names this worker may take, comma-separated
+    python scripts/worker.py --by github --check --after-claude             of those, only what a Claude pass handed off
     python scripts/worker.py --by github --run [--ai claude] [--only a,b]   processes them all (or only those named)
 Both use GITHUB_TOKEN. --ai ollama (the default) drafts with the model from NOCTURNE_MODEL and records an AI
 failure; --ai claude drafts with the Claude API (model from NOCTURNE_CLAUDE_MODEL, key from ANTHROPIC_API_KEY),
 hands an AI failure off and prints a ::warning line for it, leaves alone what a Claude pass handed off before, keeps
 looking until no new upload has landed, and without a key takes nothing at all. --only takes just the named items
 that are takeable now (an empty value: none). When GITHUB_OUTPUT is set, --check writes names=<comma-separated names>
-(empty when there is nothing to take) and --run writes published=<count>. --run exits 0 when every item was handled,
+(empty when there is nothing to take) and --run writes published=<count>; a Claude pass that had a key and ended
+without an error also writes done=1. draft.yml then checks with --after-claude, so the e4b pass gets only what Claude
+handed off: an upload that landed after the Claude pass looked for the last time is left to the run its 올림 push
+queued, whose Claude pass drafts it in a moment (e4b would take it only after minutes of getting Ollama ready). --run exits 0 when every item was handled,
 1 when at least one hit an error (photos it published still count).
 """
 import argparse
@@ -130,6 +134,11 @@ class Worker:
             if item and name not in self.released and self._may_take(item, now):
                 found.append((item["uploaded_at"], name))
         return [name for _, name in sorted(found)]
+
+    def handed_off_by_claude(self, name):
+        """Is queue item `name`, as takeable() last read it, one that a Claude pass handed off?"""
+        item = self._items.get(name, (None, None))[1]
+        return bool(item) and _handed_off_by_claude(item)
 
     def _may_take(self, item, now):
         """queue_items.can_take, except that the Claude pass (handoff mode) leaves alone an item a Claude pass handed off
@@ -394,8 +403,9 @@ def main(argv=None):
     are none) to GITHUB_OUTPUT. --run: process them all and write published=<count>, even when something crashed
     on the way. Exit 0 when every item was handled, 1 when at least one hit an error; published photos still count.
     --ai claude: draft with the Claude API and hand an AI failure off to the next pass, with a ::warning line for the
-    run's page, and look again after each round for uploads that landed meanwhile; without ANTHROPIC_API_KEY say so,
-    take nothing, write names= or published=0 and exit 0. --only (with --run): take only those names.
+    run's page, and look again after each round for uploads that landed meanwhile, then write done=1 unless an item
+    hit an error; without ANTHROPIC_API_KEY say so, take nothing, write names= or published=0 and exit 0.
+    --only (with --run): take only those names. --after-claude (with --check): only what a Claude pass handed off.
     """
     parser = argparse.ArgumentParser(description="대기열의 사진을 AI 초안으로 바로 게시해요 (GitHub Actions용).")
     parser.add_argument("--by", choices=("pc", "github"), required=True, help="맡는 쪽")
@@ -405,9 +415,13 @@ def main(argv=None):
     parser.add_argument("--ai", choices=("claude", "ollama"), default="ollama",
                         help="초안을 쓰는 AI (claude: 실패한 사진은 다음 단계의 Ollama로 넘김)")
     parser.add_argument("--only", metavar="NAMES", help="--run에서 이 이름들(쉼표로 구분)만 처리 (빈 값이면 아무것도 안 함)")
+    parser.add_argument("--after-claude", action="store_true",
+                        help="--check에서 Claude 단계가 넘긴 사진만 (Claude 단계가 끝까지 돈 뒤 e4b 단계용)")
     args = parser.parse_args(argv)
     if args.only is not None and not args.run:
         parser.error("--only는 --run과 함께 써요")
+    if args.after_claude and (not args.check or args.ai == "claude"):
+        parser.error("--after-claude는 --check와 함께, --ai claude 없이 써요")
     token = os.environ.get("GITHUB_TOKEN")
     if not token:
         parser.error("GITHUB_TOKEN이 없어요")
@@ -424,6 +438,8 @@ def main(argv=None):
         worker = Worker(GitHub(token), by=args.by, workdir=tmp, **options)
         if args.check:
             names = worker.takeable()
+            if args.after_claude:
+                names = [name for name in names if worker.handed_off_by_claude(name)]
             print(",".join(names))
             _set_output(names=",".join(names))
             return 0
@@ -454,6 +470,8 @@ def main(argv=None):
                     break
         finally:
             _set_output(published=published)  # the site rebuild step needs it even after a crash
+        if args.ai == "claude" and not broken:
+            _set_output(done=1)  # the check for the e4b pass may leave fresh uploads to the next Claude pass
         return 1 if broken else 0
 
 
