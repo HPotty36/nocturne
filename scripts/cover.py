@@ -9,7 +9,8 @@ It reads src/photos.json from GitHub and decides (plan) whether there is anythin
 - "focus": a person pinned the cover on the admin page ({"by": "person"}) and it has no cover_focus yet. Claude sees
   only that photo and says where to crop it; the photo stays.
 - None: nothing to do; the step ends after one read.
-Each photo goes to Claude as a copy of its thumbnail (already free of metadata) shrunk to EDGE px. The result is one
+Each photo goes to Claude as a copy of its thumbnail (already free of metadata) shrunk to EDGE px; the thumbnails are
+downloaded FETCH_AT_ONCE at a time. The result is one
 commit of photos.json, made only while the fresh photos.json still calls for the same thing (a person who pinned a
 cover meanwhile wins). When GITHUB_OUTPUT is set it gets changed=1 if the cover or its focus changed (draft.yml then
 rebuilds the site), else changed=0.
@@ -20,6 +21,7 @@ or unreadable answer) records the fingerprint it tried in cover_pick.tried, so t
 again until they change or a person presses AI에게 맡기기 on the admin page; any other failure is tried again on the
 next run. Exit 1 only for another error (GitHub, a bug), with its traceback.
 """
+import concurrent.futures
 import io
 import os
 import sys
@@ -35,6 +37,7 @@ from worker import DATA, REPO, _command_data, _set_output
 MAX_PHOTOS = 100  # photos shown to Claude at most (the cover always among them)
 EDGE = 512  # long edge of the copies Claude sees
 QUALITY = 80
+FETCH_AT_ONCE = 8  # thumbnails downloaded side by side (one after another, each would wait for its own answer)
 NO_KEY = "Claude API 키가 없어서 대표 사진을 고르지 않아요"
 WARNING = "대표 사진"  # the title of the ::warning line on the run's page
 NOT_PICKED = "대표 사진: Claude가 못 고름"  # the commit that records a paid failure
@@ -98,8 +101,11 @@ def run(gh, picker=None, model=None):
     if todo is None:
         return {"result": None, "changed": False, "file": None}
     shown = [photolib.find_photo(data, data["cover"])] if todo == "focus" else candidates(data)
-    pictures = [{"file": photo["file"], "title": photo["title"], "room": room["name"],
-                 "image": small_copy(gh.get_bytes(REPO, f"photos/thumb/{photo['file']}.jpg"))} for room, photo in shown]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=FETCH_AT_ONCE) as pool:
+        images = list(pool.map(lambda photo: small_copy(gh.get_bytes(REPO, f"photos/thumb/{photo['file']}.jpg")),
+                               [photo for _, photo in shown]))
+    pictures = [{"file": photo["file"], "title": photo["title"], "room": room["name"], "image": image}
+                for (room, photo), image in zip(shown, images)]
     seen = photolib.fingerprint(data)  # what Claude was shown: a photo that lands meanwhile is picked up next time
     try:
         answer = picker(pictures, data.get("cover"), focus_only=todo == "focus", model=model)

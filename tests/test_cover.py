@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -133,6 +134,17 @@ class RunTests(RepoCase):
             self.assertEqual(im.size, (512, 384))
         self.assertEqual(cover.run(self.gh, picker), {"result": None, "changed": False, "file": None})  # nothing left to do
         self.assertEqual(len(picker.calls), 1)
+
+    def test_the_thumbnails_are_fetched_at_the_same_time(self):
+        # one after another, 38 photos on show cost a request's wait each; the picker still gets them in page order
+        together, real = threading.Barrier(3, timeout=5), GitHub.get_bytes
+        def side_by_side(gh, repo, path):
+            together.wait()  # one at a time, the first would wait in vain
+            return real(gh, repo, path)
+        picker = FakePicker({"file": "n1", "focus": [0.2, 0.7], "model": "claude-opus-5-5"})
+        with mock.patch.object(GitHub, "get_bytes", side_by_side):
+            self.assertEqual(cover.run(self.gh, picker)["result"], "picked")
+        self.assertEqual([c["file"] for c in picker.calls[0]["candidates"]], ["a1", "a2", "n1"])
 
     def test_run_same_cover_same_focus_is_not_a_change(self):
         self.put(with_pick(SITE, cover_pick={"by": "ai", "model": "m", "seen": "00000000"}))
