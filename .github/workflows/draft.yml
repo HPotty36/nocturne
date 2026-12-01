@@ -31,9 +31,11 @@ jobs:
       NOCTURNE_MODEL: gemma4:e4b-it-qat
       NOCTURNE_CLAUDE_MODEL: claude-opus-5-5
     steps:
+      # 단계들은 사진과 photos.json을 API로 읽으므로 scripts/와 맨 위 파일(requirements*.txt)만 받는다 (사진 ~30MB를 건너뜀)
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          sparse-checkout: scripts
 
       - uses: actions/setup-python@v7
         with:

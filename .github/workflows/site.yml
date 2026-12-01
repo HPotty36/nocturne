@@ -23,8 +23,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
+  # 만들기와 올리기를 한 작업에서 한다 (작업을 둘로 나누면 둘째 작업이 runner를 또 기다린다)
+  deploy:
     runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -35,13 +39,5 @@ jobs:
       - uses: actions/upload-pages-artifact@v5
         with:
           path: _site
-
-  deploy:
-    needs: build
-    runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
       - id: deployment
         uses: actions/deploy-pages@v5

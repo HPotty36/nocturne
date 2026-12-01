@@ -151,6 +151,20 @@ class WorkflowTests(unittest.TestCase):
         t = self.text(".github/workflows/draft.yml")
         checkout = t[t.index("- uses: actions/checkout@"):t.index("- uses: actions/setup-python@")]
         self.assertIn("persist-credentials: false", checkout)
+    def test_draft_checks_out_only_the_scripts(self):
+        # the steps read photos and photos.json through the API: the ~30 MB of photos would only slow the start
+        t = self.text(".github/workflows/draft.yml")
+        checkout = t[t.index("- uses: actions/checkout@"):t.index("- uses: actions/setup-python@")]
+        self.assertIn("sparse-checkout: scripts\n", checkout)  # cone mode keeps the root files: requirements*.txt
+        self.assertNotIn("sparse-checkout-cone-mode", checkout)
+    def test_site_builds_and_deploys_in_one_job(self):
+        # a second job waits for a runner of its own before it can deploy
+        t = self.text(".github/workflows/site.yml")
+        jobs = t[t.index("jobs:"):]
+        self.assertEqual(re.findall(r"^  (\S+):$", jobs, re.M), ["deploy"])
+        self.assertIn("    environment:\n      name: github-pages\n", jobs)
+        order = ["actions/checkout@", "scripts/build.py --out _site", "actions/upload-pages-artifact@", "actions/deploy-pages@"]
+        self.assertEqual([jobs.index(s) for s in order], sorted(jobs.index(s) for s in order))
     def test_draft_write_token_only_on_the_worker_steps(self):
         # the downloaded Ollama binary runs in other steps: it must never see the write-capable token
         t = self.text(".github/workflows/draft.yml")
