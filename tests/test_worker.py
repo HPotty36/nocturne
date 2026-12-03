@@ -49,6 +49,29 @@ class FakeClaude:
                 "alt_en": "A description by Claude", "confidence": 0.9, "model": self.answered_by}
 
 
+def busy():
+    """The CuratorError curator.claude_draft gives when Claude is too busy to answer (a rate limit, an overload)."""
+    return curator.CuratorError(curator.CLAUDE_BUSY, busy=True)
+
+
+class Picky(FakeClaude):
+    """A FakeClaude that gives up for the photos named in `fails` (name -> a message or a CuratorError), the first
+    `times` times it is asked for each (None: every time), and answers for the rest."""
+
+    def __init__(self, fails, times=None):
+        super().__init__()
+        self.fails, self.times, self.failed = fails, times, {}
+
+    def __call__(self, image, data, grayscale, *, model=None):
+        name = Path(image).stem
+        if name in self.fails and (self.times is None or self.failed.get(name, 0) < self.times):
+            self.asked.append(model)
+            self.failed[name] = self.failed.get(name, 0) + 1
+            fail = self.fails[name]
+            raise fail if isinstance(fail, curator.CuratorError) else curator.CuratorError(fail)
+        return super().__call__(image, data, grayscale, model=model)
+
+
 class UploadingClaude(FakeClaude):
     """A FakeClaude during whose first `uploads` calls a new photo lands in the queue (`upload(n)` puts it there), as
     when the admin page commits a batch one photo at a time while the Claude pass runs."""
@@ -910,7 +933,7 @@ class MainTests(FakeRepo, unittest.TestCase):
         self.put_item("a", uploaded_at=queue_items.iso(NOW + timedelta(seconds=120)))  # uploaded this moment
         claude = FakeClaude(answered_by="claude-opus-4-8")  # a fallback model answered
         code, printed, output = self.run_main("--by", "github", "--run", "--ai", "claude", claude=claude)
-        self.assertEqual((code, printed, output), (0, "published: a\n", "earlier=1\npublished=1\ndone=1\n"))
+        self.assertEqual((code, printed, output), (0, "published: a\n", "earlier=1\npublished=1\ndone=1\nseen=a\n"))
         self.assertEqual(claude.asked, ["claude-opus-5-5"])
         _, p = photolib.find_photo(self.photos(), "a")
         self.assertEqual((p["title"], p["alt"], p["ai"]),
@@ -921,15 +944,16 @@ class MainTests(FakeRepo, unittest.TestCase):
         self.put_item("a")
         code, printed, output = self.run_main("--by", "github", "--run", "--ai", "claude",
                                               claude=FakeClaude(fail="Claude API 권한이나 크레딧을 확인해 주세요"))
-        self.assertEqual((code, output), (0, "earlier=1\npublished=0\ndone=1\n"))
+        # Claude only handed off (no done=1): it looks broken, so the e4b pass takes every waiting photo
+        self.assertEqual((code, output), (0, "earlier=1\npublished=0\n"))
         # the warning shows on the run's summary page, so a broken key or used-up credit is seen while e4b carries on
         self.assertEqual(printed.splitlines(), ["handed off: a", "::warning title=Claude::a: Claude API 권한이나 크레딧을 확인해 주세요"])
         self.assertEqual((self.item("a")["status"], self.item("a")["error"]), ("waiting", "Claude API 권한이나 크레딧을 확인해 주세요"))
         self.assertEqual(self.messages(1), ["대기열: a Claude 실패, Ollama로 넘김"])
         # the later steps of the same run: what is left is found and drafted by e4b
-        self.assertEqual(self.run_main("--by", "github", "--check", "--after-claude")[1], "a\n")
+        self.assertEqual(self.run_main("--by", "github", "--check")[1], "a\n")
         code, printed, output = self.run_main("--by", "github", "--run", "--ai", "ollama")
-        self.assertEqual((code, printed, output), (0, "published: a\n", "earlier=1\npublished=0\ndone=1\nnames=a\npublished=1\n"))
+        self.assertEqual((code, printed, output), (0, "published: a\n", "earlier=1\npublished=0\nnames=a\npublished=1\n"))
         self.assertEqual(photolib.find_photo(self.photos(), "a")[1]["ai"]["model"], "gemma4:e4b-it-qat")
     def test_the_warning_is_one_escaped_workflow_command(self):
         self.put_item("a")
@@ -971,7 +995,7 @@ class MainTests(FakeRepo, unittest.TestCase):
         self.put_item("a")
         claude = UploadingClaude(self.late, 1)
         code, printed, output = self.run_main("--by", "github", "--run", "--ai", "claude", claude=claude)
-        self.assertEqual((code, output), (0, "earlier=1\npublished=2\ndone=1\n"))
+        self.assertEqual((code, output), (0, "earlier=1\npublished=2\ndone=1\nseen=a,late0\n"))
         self.assertEqual(printed.splitlines(), ["published: a", "published: late0"])
         self.assertEqual(claude.asked, ["claude-opus-5-5", "claude-opus-5-5"])
         for name in ("a", "late0"):
@@ -981,7 +1005,7 @@ class MainTests(FakeRepo, unittest.TestCase):
         self.put_item("a")
         claude = UploadingClaude(self.late, 2)  # a brings late0, late0 brings late1, late1 brings nothing
         code, printed, output = self.run_main("--by", "github", "--run", "--ai", "claude", claude=claude)
-        self.assertEqual((code, output), (0, "earlier=1\npublished=3\ndone=1\n"))
+        self.assertEqual((code, output), (0, "earlier=1\npublished=3\ndone=1\nseen=a,late0,late1\n"))
         self.assertEqual(printed.splitlines(), ["published: a", "published: late0", "published: late1"])
         self.assertEqual(len(claude.asked), 3)
     def test_the_claude_pass_takes_each_item_at_most_once(self):
@@ -989,7 +1013,7 @@ class MainTests(FakeRepo, unittest.TestCase):
         self.put_item("a")
         claude = FakeClaude(fail="알 수 없는 실패")
         code, printed, output = self.run_main("--by", "github", "--run", "--ai", "claude", claude=claude)
-        self.assertEqual((code, output, claude.asked), (0, "earlier=1\npublished=0\ndone=1\n", ["claude-opus-5-5"]))
+        self.assertEqual((code, output, claude.asked), (0, "earlier=1\npublished=0\n", ["claude-opus-5-5"]))
         self.assertEqual(printed.splitlines()[0], "handed off: a")
         self.assertEqual(self.item("a")["status"], "waiting")
     def test_the_ollama_pass_takes_only_what_it_was_given(self):
@@ -1004,13 +1028,13 @@ class MainTests(FakeRepo, unittest.TestCase):
             with self.subTest(ai):
                 code, printed, output = self.run_main("--by", "github", "--run", "--ai", ai, "--only", "", claude=FakeClaude())
                 self.assertEqual((code, printed), (0, ""))
-                self.assertIn("published=0", output.splitlines()[-2:])
+                self.assertIn("published=0", output.splitlines()[-3:])  # the Claude pass adds done=1, seen=
         self.assertEqual((self.fake.commits(R), self.item("a")["status"]), (before, "waiting"))
     def test_only_bounds_the_claude_pass_too(self):
         self.put_item("a"); self.put_item("b")
         claude = UploadingClaude(self.late, 1)
         code, printed, output = self.run_main("--by", "github", "--run", "--ai", "claude", "--only", "b", claude=claude)
-        self.assertEqual((code, printed, output), (0, "published: b\n", "earlier=1\npublished=1\ndone=1\n"))
+        self.assertEqual((code, printed, output), (0, "published: b\n", "earlier=1\npublished=1\ndone=1\nseen=b\n"))
         self.assertEqual((self.item("a")["status"], self.item("late0")["status"]), ("waiting", "waiting"))
     def test_a_later_claude_pass_leaves_a_handed_off_photo_to_e4b(self):
         # e.g. the run's Ollama steps broke: the next run's Claude pass must not ask Claude (and pay) for it again
@@ -1018,8 +1042,8 @@ class MainTests(FakeRepo, unittest.TestCase):
         self.run_main("--by", "github", "--run", "--ai", "claude", claude=FakeClaude(fail=curator.CLAUDE_REFUSED))
         claude = FakeClaude()
         code, printed, output = self.run_main("--by", "github", "--run", "--ai", "claude", claude=claude)
-        self.assertEqual((code, printed, output.splitlines()[-2:], claude.asked), (0, "", ["published=0", "done=1"], []))
-        self.assertEqual(self.run_main("--by", "github", "--check", "--after-claude")[1], "a\n")
+        self.assertEqual((code, printed, output.splitlines()[-3:], claude.asked), (0, "", ["published=0", "done=1", "seen="], []))
+        self.assertEqual(self.run_main("--by", "github", "--check", "--after-claude=")[1], "a\n")
         code, printed, _ = self.run_main("--by", "github", "--run", "--ai", "ollama", "--only", "a")
         self.assertEqual((code, printed, self.queue_files("a")), (0, "published: a\n", []))
     def test_only_is_for_run(self):
@@ -1038,7 +1062,7 @@ class MainTests(FakeRepo, unittest.TestCase):
                 together.wait()
                 return super().__call__(*a, **kw)
         code, printed, output = self.run_main("--by", "github", "--run", "--ai", "claude", claude=Together())
-        self.assertEqual((code, output), (0, "earlier=1\npublished=3\ndone=1\n"))
+        self.assertEqual((code, output), (0, "earlier=1\npublished=3\ndone=1\nseen=p0,p1,p2\n"))
         self.assertEqual(printed.splitlines(), [f"published: {name}" for name in names])  # in upload order
         for name in names:
             self.assertEqual((photolib.find_photo(self.photos(), name)[1]["title"], self.queue_files(name)), ("클로드 초안", []))
@@ -1063,7 +1087,7 @@ class MainTests(FakeRepo, unittest.TestCase):
         with mock.patch.object(GitHub, "put_json", one_at_a_time(GitHub.put_json)), \
                 mock.patch.object(GitHub, "commit_files", one_at_a_time(GitHub.commit_files)):
             code, _, output = self.run_main("--by", "github", "--run", "--ai", "claude", claude=FakeClaude())
-        self.assertEqual((code, output.splitlines()[-2:], most[0]), (0, ["published=4", "done=1"], 1))
+        self.assertEqual((code, output.splitlines()[-3:], most[0]), (0, ["published=4", "done=1", "seen=p0,p1,p2,p3"], 1))
 
     def test_the_ollama_pass_drafts_one_photo_at_a_time(self):
         # one model on one runner: asking it for several at once only makes each slower
@@ -1095,10 +1119,10 @@ class MainTests(FakeRepo, unittest.TestCase):
     def test_a_claude_pass_that_finishes_says_so(self):
         self.put_item("a")
         code, _, output = self.run_main("--by", "github", "--run", "--ai", "claude", claude=FakeClaude())
-        self.assertEqual((code, output), (0, "earlier=1\npublished=1\ndone=1\n"))
+        self.assertEqual((code, output), (0, "earlier=1\npublished=1\ndone=1\nseen=a\n"))
     def test_a_claude_pass_with_nothing_to_do_finishes_too(self):
         self.assertEqual(self.run_main("--by", "github", "--run", "--ai", "claude", claude=FakeClaude())[2],
-                         "earlier=1\npublished=0\ndone=1\n")
+                         "earlier=1\npublished=0\ndone=1\nseen=\n")
     def test_no_done_without_a_key_or_after_an_error(self):
         self.put_item("a")
         self.assertNotIn("done=", self.run_main("--by", "github", "--run", "--ai", "claude", key=None)[2])
@@ -1111,27 +1135,108 @@ class MainTests(FakeRepo, unittest.TestCase):
         self.put_item("a")
         self.assertEqual(self.run_main("--by", "github", "--run")[2], "earlier=1\npublished=1\n")
 
-    def test_after_claude_the_check_lists_only_what_claude_handed_off(self):
-        # an upload that lands after the Claude pass looked for the last time is Claude's too: the run its 올림 push
-        # queued drafts it in a moment, where e4b would take it now only after minutes of getting Ollama ready
+    def test_no_done_when_claude_only_handed_off(self):
+        # no credit, a broken key, no SDK: Claude published nothing. This run gets Ollama ready anyway, so its e4b pass
+        # takes an upload that landed meanwhile too; the next run's Claude pass would only fail on it and ready Ollama again
+        self.put_item("a")
+        code, _, output = self.run_main("--by", "github", "--run", "--ai", "claude",
+                                        claude=FakeClaude(fail=curator.CLAUDE_NO_ACCESS))
+        self.assertEqual((code, output), (0, "earlier=1\npublished=0\n"))
+    def test_done_when_claude_published_one_and_handed_off_another(self):
+        self.put_item("a"); self.put_item("b", uploaded_at=queue_items.iso(UPLOADED + timedelta(seconds=1)))
+        code, printed, output = self.run_main("--by", "github", "--run", "--ai", "claude", claude=Picky({"b": curator.CLAUDE_REFUSED}))
+        self.assertEqual((code, output), (0, "earlier=1\npublished=1\ndone=1\nseen=a,b\n"))
+        self.assertEqual(printed.splitlines()[:2], ["published: a", "handed off: b"])
+
+    def test_after_claude_the_check_leaves_out_only_fresh_uploads_the_claude_pass_never_saw(self):
+        # an upload (or a person's 다시 시도) that landed after the Claude pass looked for the last time is Claude's too:
+        # the run its push queued drafts it in a moment, where e4b would take it now only after minutes of getting
+        # Ollama ready. Everything else that is waiting is e4b's.
         at = lambda n: queue_items.iso(UPLOADED + timedelta(seconds=n))
-        self.put_item("refused", error=curator.CLAUDE_REFUSED, uploaded_at=at(1))
+        self.put_item("refused", error=curator.CLAUDE_REFUSED, uploaded_at=at(1))  # handed off by an earlier Claude pass
         self.put_item("crashed", error=worker.CRASHED, uploaded_at=at(2))
-        self.put_item("pc", error=curator.OFF_MESSAGE, uploaded_at=at(3))  # handed back by the PC: Claude may manage it
+        self.put_item("odd", error="알 수 없는 실패", uploaded_at=at(3))  # handed off by this pass, a note not known as Claude's
+        self.put_item("lost", uploaded_at=at(4))  # this pass lost its claim to another write: still waiting, no run queued
+        died = queue_items.iso(NOW - timedelta(seconds=queue_items.STALE_SECONDS))
+        self.put_item("stale", status="pc", by="pc", claimed_at=died, uploaded_at=at(5))  # a claim that died meanwhile
+        self.put_item("pc", error=curator.OFF_MESSAGE, uploaded_at=at(6))  # handed back by the PC: its 다시 시도 queued a run
         self.put_item("late", uploaded_at=queue_items.iso(NOW + timedelta(seconds=120)))
         before = self.fake.commits(R)
-        self.assertEqual(self.run_main("--by", "github", "--check", "--after-claude"),
-                         (0, "refused,crashed\n", "earlier=1\nnames=refused,crashed\n"))
-        self.assertEqual(self.run_main("--by", "github", "--check")[1], "refused,crashed,pc,late\n")  # without it, all
+        self.assertEqual(self.run_main("--by", "github", "--check", "--after-claude=odd,lost,gone"),
+                         (0, "refused,crashed,odd,lost,stale\n", "earlier=1\nnames=refused,crashed,odd,lost,stale\n"))
+        self.assertEqual(self.run_main("--by", "github", "--check")[1], "refused,crashed,odd,lost,stale,pc,late\n")  # without it, all
         self.assertEqual(self.fake.commits(R), before)
-    def test_after_claude_with_nothing_handed_off(self):
+    def test_after_claude_with_nothing_seen_or_handed_off(self):
         self.put_item("late")
-        self.assertEqual(self.run_main("--by", "github", "--check", "--after-claude"), (0, "\n", "earlier=1\nnames=\n"))
+        self.assertEqual(self.run_main("--by", "github", "--check", "--after-claude="), (0, "\n", "earlier=1\nnames=\n"))
+    def test_a_photo_the_claude_pass_could_not_claim_goes_to_e4b(self):
+        # GitHub turns a claim down when another write to main lands at that moment: the photo is still waiting, and no
+        # push queued a run for it
+        self.put_item("a"); self.put_item("b", uploaded_at=queue_items.iso(UPLOADED + timedelta(seconds=1)))
+        self.fake.fail_next("PUT", f"/repos/{R}/contents/queue/b/item.json", 409)
+        code, printed, output = self.run_main("--by", "github", "--run", "--ai", "claude", claude=FakeClaude())
+        self.assertEqual((code, printed, output), (0, "published: a\nskipped: b\n", "earlier=1\npublished=1\ndone=1\nseen=a,b\n"))
+        self.assertEqual(self.run_main("--by", "github", "--check", "--after-claude=a,b")[1], "b\n")
     def test_after_claude_is_for_the_check(self):
-        for argv in (("--run", "--after-claude"), ("--check", "--ai", "claude", "--after-claude")):
+        for argv in (("--run", "--after-claude=a"), ("--check", "--ai", "claude", "--after-claude=a")):
             with self.subTest(argv), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 self.run_main("--by", "github", *argv)
 
+    # --- Claude too busy to answer: the pass slows down and asks once more ---
+
+    def test_a_photo_claude_was_too_busy_for_is_asked_again_after_a_pause(self):
+        self.put_item("a")
+        claude = Picky({"a": busy()}, times=1)
+        with mock.patch.object(worker, "_pause") as pause:
+            code, printed, output = self.run_main("--by", "github", "--run", "--ai", "claude", claude=claude)
+        self.assertEqual((code, printed, output), (0, "published: a\n", "earlier=1\npublished=1\ndone=1\nseen=a\n"))
+        self.assertEqual((len(claude.asked), pause.call_args_list), (2, [mock.call(worker.CLAUDE_PAUSE)]))
+        self.assertEqual(photolib.find_photo(self.photos(), "a")[1]["ai"]["model"], "claude-opus-5-5")
+    def test_too_busy_twice_is_handed_off(self):
+        self.put_item("a")
+        claude = Picky({"a": busy()})
+        with mock.patch.object(worker, "_pause") as pause:
+            code, printed, output = self.run_main("--by", "github", "--run", "--ai", "claude", claude=claude)
+        self.assertEqual((code, output, len(claude.asked), pause.call_count), (0, "earlier=1\npublished=0\n", 2, 1))
+        self.assertEqual(printed.splitlines(), ["handed off: a", "::warning title=Claude::a: Claude API 요청이 너무 많아요"])
+        self.assertEqual((self.item("a")["status"], self.item("a")["error"]), ("waiting", curator.CLAUDE_BUSY))
+    def test_other_failures_are_not_asked_again(self):
+        self.put_item("a")
+        claude = Picky({"a": curator.CLAUDE_NO_ACCESS})
+        with mock.patch.object(worker, "_pause") as pause:
+            self.run_main("--by", "github", "--run", "--ai", "claude", claude=claude)
+        self.assertEqual((len(claude.asked), pause.call_count), (1, 0))
+    def test_once_claude_was_too_busy_the_pass_asks_one_photo_at_a_time(self):
+        names = [f"p{n}" for n in range(4)]
+        for n, name in enumerate(names):
+            self.put_item(name, uploaded_at=queue_items.iso(UPLOADED + timedelta(seconds=n)))
+        together = threading.Barrier(worker.CLAUDE_AT_ONCE, timeout=5)
+        asking, most, lock = [0], [0], threading.Lock()
+        class Rushed(FakeClaude):
+            """The first three photos are asked for at once and Claude is too busy for all three; then it answers."""
+            def __init__(self):
+                super().__init__()
+                self.tried = set()
+            def __call__(self, image, data, grayscale, *, model=None):
+                name = Path(image).stem
+                with lock:
+                    first = name in names[:3] and name not in self.tried
+                    self.tried.add(name)
+                if first:
+                    together.wait()
+                    raise busy()
+                with lock:
+                    asking[0] += 1
+                    most[0] = max(most[0], asking[0])
+                time.sleep(0.02)  # room for another request to slip in
+                with lock:
+                    asking[0] -= 1
+                return super().__call__(image, data, grayscale, model=model)
+        claude = Rushed()
+        with mock.patch.object(worker, "_pause") as pause:
+            code, printed, output = self.run_main("--by", "github", "--run", "--ai", "claude", claude=claude)
+        self.assertEqual((code, printed.splitlines()), (0, [f"published: {name}" for name in names]))
+        self.assertEqual((pause.call_count, most[0]), (3, 1))
 
 if __name__ == "__main__":
     unittest.main()

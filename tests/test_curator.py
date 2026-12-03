@@ -591,6 +591,26 @@ class ClaudeDraftTests(unittest.TestCase):
             with self.subTest(message=message, **{k: type(v).__name__ for k, v in kwargs.items()}):
                 self.assertEqual(self.failure(**kwargs), message)
 
+    def test_busy_failures(self):
+        # a rate limit or an overloaded or broken API (after the SDK's own retries) may answer a little later: the
+        # worker's Claude pass slows down and asks once more. A wrong key, no credit, a bad request or a refusal will not.
+        for error in (APIStatusError(429), APIStatusError(500), APIStatusError(503),
+                      APIStatusError(529, body=error_body("overloaded_error"))):
+            with self.subTest(status=error.status_code):
+                with self.assertRaises(curator.CuratorError) as cm:
+                    self.draft(error=error)
+                self.assertTrue(cm.exception.busy)
+        for kwargs in (dict(error=APIStatusError(400)), dict(error=APIStatusError(401)), dict(error=APIStatusError(403)),
+                       dict(error=APIStatusError(404)), dict(error=APIConnectionError()), dict(error=APITimeoutError()),
+                       dict(response=claude_response(GOOD_REPLY, stop_reason="refusal")),
+                       dict(response=claude_response(GOOD_REPLY, stop_reason="max_tokens")),
+                       dict(response=claude_response(text="not json"))):
+            with self.subTest(**{k: type(v).__name__ for k, v in kwargs.items()}):
+                with self.assertRaises(curator.CuratorError) as cm:
+                    self.draft(**kwargs)
+                self.assertFalse(cm.exception.busy)
+        self.assertFalse(curator.CuratorError("Ollama 오류 500: boom").busy)
+
     def test_status_error_detail(self):
         # the error type (only a known Anthropic name) and the request id help to look the failure up; the API's own
         # message never goes into the note

@@ -81,11 +81,13 @@ COVER_FOCUS = f"""{COVER_FRAMES} 잘려도 주제가 살아 있게 하세요.
 
 
 class CuratorError(Exception):
-    """The draft could not be made. retry=False means asking again right away cannot help."""
+    """The draft could not be made. retry=False means asking again right away cannot help. busy=True: Claude was too
+    busy to answer (a rate limit, an overloaded or failing API, still so after the SDK's own retries), so asking again
+    after a pause may work."""
 
-    def __init__(self, message, *, retry=True):
+    def __init__(self, message, *, retry=True, busy=False):
         super().__init__(message)
-        self.retry = retry
+        self.retry, self.busy = retry, busy
 
 
 def model_name():
@@ -355,8 +357,8 @@ def _claude_failure(err):
         if status in (402, 403):
             return CuratorError(CLAUDE_NO_ACCESS, retry=False)
         if status == 429:
-            return CuratorError(CLAUDE_BUSY)
-        return CuratorError(f"{CLAUDE_STATUS}{status}{_status_detail(err)}")
+            return CuratorError(CLAUDE_BUSY, busy=True)
+        return CuratorError(f"{CLAUDE_STATUS}{status}{_status_detail(err)}", busy=status >= 500)  # 529: overloaded
     if any(cls.__name__ in ("APIConnectionError", "APITimeoutError") for cls in type(err).__mro__):
         return CuratorError(CLAUDE_OFFLINE)
     return None

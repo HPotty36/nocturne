@@ -24,8 +24,8 @@ jobs:
       cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    # 쓰기 권한이 있는 토큰은 worker 단계와 대표 사진 단계에, Anthropic 키는 Claude 단계와 대표 사진 단계에만 준다
-    # (내려받은 Ollama가 도는 단계에는 둘 다 없다).
+    # 쓰기 권한이 있는 토큰은 worker 단계, 대표 사진 단계, 사이트를 다시 만드는 두 단계(gh가 쓴다)에만 준다.
+    # Anthropic 키는 Claude 단계와 대표 사진 단계에만 준다 (Ollama를 내려받고 띄우는 단계에는 둘 다 없다).
     # 여기에는 비밀이 아닌 모델 이름만 둔다. Claude 모델을 바꾸려면 아래 값만 고친다
     env:
       NOCTURNE_MODEL: gemma4:e4b-it-qat
@@ -62,7 +62,10 @@ jobs:
 
       # Claude가 게시한 사진은 대표 사진 고르기를 기다리지 않고 바로 사이트에 올린다
       # (GITHUB_TOKEN으로 만든 push는 다른 워크플로를 시작하지 않으므로 직접 부른다. 대표가 바뀌면 맨 끝에서 한 번 더)
+      # 실패해도 아래 단계들은 돌아야 해서 continue-on-error를 둔다. 실패했으면 맨 끝에서 다시 해 본다
       - name: Claude가 게시한 사진으로 사이트 다시 만들기
+        id: early
+        continue-on-error: true
         if: ${{ !cancelled() && steps.claude.outputs.published != '' && steps.claude.outputs.published != '0' }}
         env:
           GH_TOKEN: ${{ github.token }}
@@ -80,14 +83,16 @@ jobs:
         run: python scripts/cover.py
 
       # Claude가 못 쓴 사진(키가 없을 때는 전부)이 남았을 때만 아래 Ollama 단계들이 돈다.
-      # Claude 단계가 끝까지 돌았으면(done=1) Claude가 넘긴 사진만 찾는다: 그 뒤에 올라온 사진은 e4b가 아니라
-      # 그 사진의 올림 push로 이미 줄 서 있는 다음 실행의 Claude 단계가 곧 쓴다 (Ollama 준비에만 몇 분이 든다)
+      # Claude 단계가 끝까지 돌았으면(done=1, 맡았던 사진 이름은 seen) Claude 단계가 보지 못한 채 기다리는 새 사진만 뺀다:
+      # 그 사진은 e4b가 아니라 그 사진의 올림 push로 이미 줄 서 있는 다음 실행의 Claude 단계가 곧 쓴다
+      # (Ollama 준비에만 몇 분이 든다). Claude가 넘긴 사진, 맡지 못한 사진, 죽은 맡김은 e4b가 쓴다
       - name: 남은 사진 찾기
         id: check
         env:
           GITHUB_TOKEN: ${{ github.token }}
           CLAUDE_DONE: ${{ steps.claude.outputs.done }}
-        run: python scripts/worker.py --by github --check ${CLAUDE_DONE:+--after-claude}
+          CLAUDE_SEEN: ${{ steps.claude.outputs.seen }}
+        run: python scripts/worker.py --by github --check ${CLAUDE_DONE:+--after-claude="$CLAUDE_SEEN"}
 
       - name: Ollama v0.35.1 내려받기
         if: steps.check.outputs.names != ''
@@ -151,10 +156,10 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: python scripts/worker.py --by github --run --ai ollama --only "${{ steps.check.outputs.names }}"
 
-      # e4b 단계가 게시했거나, 대표 사진이나 그 중심이 바뀌었으면 사이트를 한 번 더 만든다
+      # e4b 단계가 게시했거나, 대표 사진이나 그 중심이 바뀌었거나, 위의 사이트 다시 만들기가 실패했으면 한 번 더 만든다
       # (Claude가 게시한 사진은 위에서 이미 올렸다)
       - name: 사이트 다시 만들기
-        if: ${{ !cancelled() && ((steps.run.outputs.published != '' && steps.run.outputs.published != '0') || steps.cover.outputs.changed == '1') }}
+        if: ${{ !cancelled() && ((steps.run.outputs.published != '' && steps.run.outputs.published != '0') || steps.cover.outputs.changed == '1' || steps.early.outcome == 'failure') }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run site.yml --ref main

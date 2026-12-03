@@ -16,26 +16,32 @@ The PC helper also lets the PC model rewrite text that e4b wrote (upgrade_one, c
 text by Claude or by the PC model itself, a field a person edited or the room.
 
     python scripts/worker.py --by github --check [--ai claude]               names this worker may take, comma-separated
-    python scripts/worker.py --by github --check --after-claude             of those, only what a Claude pass handed off
+    python scripts/worker.py --by github --check --after-claude=a,b         of those, what the e4b pass takes after a Claude pass
     python scripts/worker.py --by github --run [--ai claude] [--only a,b]   processes them all (or only those named)
 Both use GITHUB_TOKEN. --ai ollama (the default) drafts with the model from NOCTURNE_MODEL and records an AI
 failure; --ai claude drafts with the Claude API (model from NOCTURNE_CLAUDE_MODEL, key from ANTHROPIC_API_KEY),
-hands an AI failure off and prints a ::warning line for it, leaves alone what a Claude pass handed off before, keeps
-looking until no new upload has landed, and without a key takes nothing at all. --only takes just the named items
-that are takeable now (an empty value: none). When GITHUB_OUTPUT is set, --check writes names=<comma-separated names>
-(empty when there is nothing to take) and --run writes published=<count>; a Claude pass that had a key and ended
-without an error also writes done=1. draft.yml then checks with --after-claude, so the e4b pass gets only what Claude
-handed off: an upload that landed after the Claude pass looked for the last time is left to the run its 올림 push
-queued, whose Claude pass drafts it in a moment (e4b would take it only after minutes of getting Ollama ready). --run exits 0 when every item was handled,
-1 when at least one hit an error (photos it published still count).
+CLAUDE_AT_ONCE photos at a time until Claude is too busy to answer, then one at a time, asking once more after
+CLAUDE_PAUSE for a photo it was too busy for (_Patient). It hands an AI failure off and prints a ::warning line for it,
+leaves alone what a Claude pass handed off before, keeps looking until no new upload has landed, and without a key
+takes nothing at all. --only takes just the named items that are takeable now (an empty value: none).
+When GITHUB_OUTPUT is set, --check writes names=<comma-separated names> (empty when there is nothing to take) and --run
+writes published=<count>. A Claude pass that had a key, ended without an error and did not just hand off every photo
+it drafted (Claude then looks broken: no credit, a bad key) also writes done=1 and seen=<the names it took up>.
+draft.yml then checks with --after-claude=<seen>, so the e4b pass leaves out only an upload waiting untouched that
+the pass never saw: it landed after the pass looked for the last time, and the run its push queued has a Claude pass
+that drafts it in a moment (e4b would take it only after minutes of getting Ollama ready). What the pass handed off or
+could not claim, an older handoff and a claim that died are the e4b pass's. --run exits 0 when every item was
+handled, 1 when at least one hit an error (photos it published still count).
 """
 import argparse
 import concurrent.futures
+import contextlib
 import logging
 import os
 import sys
 import tempfile
 import threading
+import time
 import traceback
 from datetime import datetime, timezone
 from pathlib import Path
@@ -56,6 +62,7 @@ CRASHED = "AI 처리 중 문제가 생겼어요"
 NO_CLAUDE_KEY = "Claude API 키가 없어서 Claude 단계를 건너뛰어요"
 RELEASE_SKIP_SECONDS = 1800  # how long the PC leaves an item alone after handing it back
 CLAUDE_AT_ONCE = 3  # photos the Claude pass drafts at the same time (GitHub writes stay one at a time)
+CLAUDE_PAUSE = 30  # seconds before the Claude pass asks again for a photo Claude was too busy for (limits are per minute)
 AI_FAILURES = ("release", "handoff", "fail")  # what a worker does with an item its AI gave up on
 _CLAIMED = {"pc": "PC가 맡음", "github": "GitHub가 맡음"}
 _CLAIM_KEYS = ("status", "by", "claimed_at")  # these tell one claim (or its failure record) from another
@@ -141,10 +148,14 @@ class Worker:
                 found.append((item["uploaded_at"], name))
         return [name for _, name in sorted(found)]
 
-    def handed_off_by_claude(self, name):
-        """Is queue item `name`, as takeable() last read it, one that a Claude pass handed off?"""
+    def for_e4b_after_claude(self, name, seen):
+        """Should the e4b pass that follows a Claude pass take queue item `name`, as takeable() last read it? `seen`: the
+        names that Claude pass took up. Not an upload waiting untouched that the pass never saw: it landed after the pass
+        looked for the last time (or a person's 다시 시도 came then), and the push that brought it queued a run whose
+        Claude pass drafts it. Everything else is: what the pass handed off (whatever its note says) or could not claim,
+        what an earlier Claude pass handed off, a claim that died."""
         item = self._items.get(name, (None, None))[1]
-        return bool(item) and _handed_off_by_claude(item)
+        return bool(item) and (name in seen or item["status"] != "waiting" or _handed_off_by_claude(item))
 
     def _may_take(self, item, now):
         """queue_items.can_take, except that the Claude pass (handoff mode) leaves alone an item a Claude pass handed off
@@ -395,6 +406,35 @@ class Worker:
         return ("upgraded", file)
 
 
+def _pause(seconds):
+    time.sleep(seconds)
+
+
+class _Patient:
+    """The Claude pass's drafter around curator.claude_draft. Several photos are asked for at once (main's pool) until
+    Claude is too busy to answer (CuratorError.busy: a rate limit or an overload, after the SDK's own retries). From then
+    on the pass asks for one photo at a time, and a photo Claude was too busy for is asked for once more after a pause
+    of CLAUDE_PAUSE (no new request starts meanwhile); only when that fails too is it given up (handed off to e4b).
+    Any other failure is given up at once."""
+
+    def __init__(self, draft):
+        self.draft = draft
+        self._busy = threading.Event()  # set once Claude was too busy: one request at a time from then on
+        self._one = threading.Lock()
+
+    def __call__(self, *args, **kwargs):
+        for again in (False, True):
+            with self._one if self._busy.is_set() else contextlib.nullcontext():
+                if again:
+                    _pause(CLAUDE_PAUSE)
+                try:
+                    return self.draft(*args, **kwargs)
+                except curator.CuratorError as err:
+                    if again or not err.busy:
+                        raise
+                    self._busy.set()
+
+
 # --- command line, for GitHub Actions -----------------------------------------------------------------------
 
 def _command_data(text):
@@ -414,10 +454,12 @@ def main(argv=None):
     """--check: print the names this worker may take, comma-separated, and write names=<them> (empty when there
     are none) to GITHUB_OUTPUT. --run: process them all and write published=<count>, even when something crashed
     on the way. Exit 0 when every item was handled, 1 when at least one hit an error; published photos still count.
-    --ai claude: draft with the Claude API and hand an AI failure off to the next pass, with a ::warning line for the
-    run's page, and look again after each round for uploads that landed meanwhile, then write done=1 unless an item
-    hit an error; without ANTHROPIC_API_KEY say so, take nothing, write names= or published=0 and exit 0.
-    --only (with --run): take only those names. --after-claude (with --check): only what a Claude pass handed off.
+    --ai claude: draft with the Claude API (_Patient) and hand an AI failure off to the next pass, with a ::warning line
+    for the run's page, and look again after each round for uploads that landed meanwhile; then, unless an item hit an
+    error or every photo drafted was handed off, write done=1 and seen=<the names taken up>. Without ANTHROPIC_API_KEY
+    say so, take nothing, write names= or published=0 and exit 0.
+    --only (with --run): take only those names. --after-claude=<seen> (with --check): what the e4b pass takes after
+    that Claude pass (Worker.for_e4b_after_claude).
     """
     parser = argparse.ArgumentParser(description="대기열의 사진을 AI 초안으로 바로 게시해요 (GitHub Actions용).")
     parser.add_argument("--by", choices=("pc", "github"), required=True, help="맡는 쪽")
@@ -427,12 +469,13 @@ def main(argv=None):
     parser.add_argument("--ai", choices=("claude", "ollama"), default="ollama",
                         help="초안을 쓰는 AI (claude: 실패한 사진은 다음 단계의 Ollama로 넘김)")
     parser.add_argument("--only", metavar="NAMES", help="--run에서 이 이름들(쉼표로 구분)만 처리 (빈 값이면 아무것도 안 함)")
-    parser.add_argument("--after-claude", action="store_true",
-                        help="--check에서 Claude 단계가 넘긴 사진만 (Claude 단계가 끝까지 돈 뒤 e4b 단계용)")
+    parser.add_argument("--after-claude", metavar="NAMES",
+                        help="--check에서 Claude 단계가 끝까지 돈 뒤 e4b 단계가 맡을 것만: 그 단계가 맡았던 사진 이름들(쉼표로 구분, "
+                             "seen=)을 주면, 그 단계가 보지 못한 채 기다리는 새 사진은 뺀다")
     args = parser.parse_args(argv)
     if args.only is not None and not args.run:
         parser.error("--only는 --run과 함께 써요")
-    if args.after_claude and (not args.check or args.ai == "claude"):
+    if args.after_claude is not None and (not args.check or args.ai == "claude"):
         parser.error("--after-claude는 --check와 함께, --ai claude 없이 써요")
     token = os.environ.get("GITHUB_TOKEN")
     if not token:
@@ -445,27 +488,31 @@ def main(argv=None):
         options = {"model": curator.claude_model_name(), "drafter": curator.claude_draft, "ai_failure": "handoff"}
     else:
         options = {"model": curator.model_name()}
-    only = None if args.only is None else {name.strip() for name in args.only.split(",") if name.strip()}
+    names_in = lambda text: {name.strip() for name in text.split(",") if name.strip()}
+    only = None if args.only is None else names_in(args.only)
     with tempfile.TemporaryDirectory(prefix="nocturne-") as tmp:
         worker = Worker(GitHub(token), by=args.by, workdir=tmp, **options)
         if args.check:
             names = worker.takeable()
-            if args.after_claude:
-                names = [name for name in names if worker.handed_off_by_claude(name)]
+            if args.after_claude is not None:
+                seen = names_in(args.after_claude)
+                names = [name for name in names if worker.for_e4b_after_claude(name, seen)]
             print(",".join(names))
             _set_output(names=",".join(names))
             return 0
-        published, broken, done = 0, False, set()
+        published, broken, seen = 0, False, []
         # Claude answers several photos at once about as fast as one; Ollama on one runner only gets slower per photo
         at_once = CLAUDE_AT_ONCE if args.ai == "claude" else 1
+        if args.ai == "claude":
+            worker.drafter = _Patient(worker.drafter)
         pool = concurrent.futures.ThreadPoolExecutor(max_workers=at_once)
         try:
             # The Claude pass looks again after each round, so a photo uploaded while it runs is Claude's too (the admin
             # page commits a batch one photo at a time). Each item is taken at most once per pass, so the loop ends.
             # The Ollama pass takes one round: draft.yml gives it, with --only, what was left when the check ran.
             # A round's photos are drafted side by side (at_once) and reported in upload order.
-            while names := [name for name in worker.takeable() if name not in done and (only is None or name in only)]:
-                done.update(names)
+            while names := [name for name in worker.takeable() if name not in seen and (only is None or name in only)]:
+                seen += names
                 for name, run in [(name, pool.submit(worker.process, name)) for name in names]:
                     try:
                         result = run.result()
@@ -487,8 +534,10 @@ def main(argv=None):
         finally:
             pool.shutdown(wait=True, cancel_futures=True)  # one not started is left untouched; none is left half done
             _set_output(published=published)  # the site rebuild step needs it even after a crash
-        if args.ai == "claude" and not broken:
-            _set_output(done=1)  # the check for the e4b pass may leave fresh uploads to the next Claude pass
+        # The check for the e4b pass may then leave a fresh upload to the next run's Claude pass. Not when Claude only
+        # handed off (no credit, a bad key): that pass would fail too, after this run's e4b pass, and ready Ollama again.
+        if args.ai == "claude" and not broken and (published or not worker.handoffs):
+            _set_output(done=1, seen=",".join(seen))
         return 1 if broken else 0
 
 

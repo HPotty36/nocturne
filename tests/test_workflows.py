@@ -89,10 +89,12 @@ class WorkflowTests(unittest.TestCase):
         check = self.step(t, "남은 사진 찾기")
         self.assertIn("id: check", check)
         self.assertNotIn("--ai", check)
-        # after a Claude pass that finished, e4b gets only what Claude handed off: an upload that landed after the pass
-        # looked for the last time waits a moment for the run its push queued, not minutes for Ollama
+        # after a Claude pass that finished, e4b gets what that pass saw and could not publish (and older handoffs): an
+        # upload that landed after the pass looked for the last time waits a moment for the run its push queued, not
+        # minutes for Ollama. The names go as one argument, also when there are none.
         self.assertIn("CLAUDE_DONE: ${{ steps.claude.outputs.done }}", check)
-        self.assertIn("run: python scripts/worker.py --by github --check ${CLAUDE_DONE:+--after-claude}", check)
+        self.assertIn("CLAUDE_SEEN: ${{ steps.claude.outputs.seen }}", check)
+        self.assertIn('run: python scripts/worker.py --by github --check ${CLAUDE_DONE:+--after-claude="$CLAUDE_SEEN"}', check)
         # nothing left for Ollama: it is not downloaded, cached, started or run
         for name in ("Ollama v0.35.1 내려받기", "모델 폴더 캐시 불러오기", "Ollama 서버 켜기", "모델 내려받기",
                      "모델 폴더 캐시 저장", "e4b로 초안 쓰고 게시"):
@@ -107,9 +109,9 @@ class WorkflowTests(unittest.TestCase):
     def test_draft_gating(self):
         t = self.text(".github/workflows/draft.yml")
         self.assertIn("steps.check.outputs.names != ''", t)
-        # published photos still trigger a rebuild when another item errored
+        # published photos still trigger a rebuild when another item errored; so does an early rebuild that failed
         self.assertIn("if: ${{ !cancelled() && ((steps.run.outputs.published != '' && steps.run.outputs.published != '0')"
-                      " || steps.cover.outputs.changed == '1') }}", self.step(t, "사이트 다시 만들기"))
+                      " || steps.cover.outputs.changed == '1' || steps.early.outcome == 'failure') }}", self.step(t, "사이트 다시 만들기"))
     def test_the_site_is_rebuilt_as_soon_as_claude_publishes(self):
         # the photos go up without waiting for the cover pick; a cover it changes is rebuilt at the end
         t = self.text(".github/workflows/draft.yml")
@@ -118,6 +120,10 @@ class WorkflowTests(unittest.TestCase):
                       early)
         self.assertIn("GH_TOKEN: ${{ github.token }}", early)
         self.assertIn("run: gh workflow run site.yml --ref main", early)
+        # a failed dispatch must not skip the cover pick, the check and e4b (they run only while all is well);
+        # the rebuild at the end tries again
+        self.assertIn("id: early", early)
+        self.assertIn("continue-on-error: true", early)
         self.assertLess(t.index("- name: Claude로 초안 쓰고 게시"), t.index("- name: Claude가 게시한 사진으로"))
         self.assertLess(t.index("- name: Claude가 게시한 사진으로"), t.index("- name: 대표 사진 고르기"))
     def test_draft_model_cache_saved_right_after_pull(self):
@@ -165,17 +171,27 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("    environment:\n      name: github-pages\n", jobs)
         order = ["actions/checkout@", "scripts/build.py --out _site", "actions/upload-pages-artifact@", "actions/deploy-pages@"]
         self.assertEqual([jobs.index(s) for s in order], sorted(jobs.index(s) for s in order))
-    def test_draft_write_token_only_on_the_worker_steps(self):
-        # the downloaded Ollama binary runs in other steps: it must never see the write-capable token
+    def test_draft_write_token_only_where_it_is_needed(self):
+        # the worker and cover steps write through the API (GITHUB_TOKEN), the two rebuild steps start site.yml with gh
+        # (GH_TOKEN); the downloaded Ollama binary runs in other steps and must never see the write-capable token
         t = self.text(".github/workflows/draft.yml")
         job_env = t[t.index("runs-on:"):t.index("    steps:")]
-        self.assertNotIn("GITHUB_TOKEN", job_env)
-        self.assertEqual(t.count("GITHUB_TOKEN:"), 4)
-        for name in ("Claude로 초안 쓰고 게시", "대표 사진 고르기", "남은 사진 찾기", "e4b로 초안 쓰고 게시"):
-            self.assertIn("env:\n          GITHUB_TOKEN: ${{ github.token }}", self.step(t, name), name)
+        self.assertNotIn("TOKEN", job_env)
+        names = re.findall(r"^      - name: (.+)$", t, re.M)
+        given = {name: re.findall(r"^          (\w+): \$\{\{ github\.token \}\}$", self.step(t, name), re.M) for name in names}
+        self.assertEqual({name: keys for name, keys in given.items() if keys},
+                         {"Claude로 초안 쓰고 게시": ["GITHUB_TOKEN"], "Claude가 게시한 사진으로 사이트 다시 만들기": ["GH_TOKEN"],
+                          "대표 사진 고르기": ["GITHUB_TOKEN"], "남은 사진 찾기": ["GITHUB_TOKEN"],
+                          "e4b로 초안 쓰고 게시": ["GITHUB_TOKEN"], "사이트 다시 만들기": ["GH_TOKEN"]})
+        self.assertEqual(t.count("github.token"), 6)  # none on an unnamed step either
         for name in ("Ollama v0.35.1 내려받기", "모델 폴더 캐시 불러오기", "Ollama 서버 켜기", "모델 내려받기",
                      "모델 폴더 캐시 저장"):
             self.assertNotIn("TOKEN", self.step(t, name), name)
+    def test_the_token_rule_in_claude_md_names_every_step_that_gets_it(self):
+        t = self.text("CLAUDE.md")
+        rule = next(line for line in t.splitlines() if "쓰기 권한이 있는 `GITHUB_TOKEN`" in line)
+        for part in ("worker 단계", "대표 사진 고르기 단계", "사이트를 다시 만드는 두 단계", "`GH_TOKEN`"):
+            self.assertIn(part, rule)
     def test_draft_anthropic_key_only_on_the_claude_steps(self):
         # the key is a secret: only the Claude pass and the cover step get it, both before Ollama is downloaded; never the
         # job env, the Ollama steps, or the steps after them
