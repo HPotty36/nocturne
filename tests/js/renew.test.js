@@ -49,3 +49,14 @@ test('the mark is read from storage, else from the history step', () => {
   assert.equal(renewMark(throws, { viewer: 'a1' }), null);
   assert.equal(renewMark(() => null, null), null);
 });
+
+test('with a mark in both places the later try counts', () => {
+  // storage took writes once and then stopped: its old mark must not hide the try just noted on the history step
+  const old = `${A} ${NOW - 3600000}`;
+  const fresh = `${B} ${NOW}`;
+  assert.equal(renewMark(() => old, { stamp: fresh }), fresh);
+  assert.equal(renewDue(renewMark(() => old, { stamp: fresh }), B, NOW), false);  // so the page does not load in circles
+  assert.equal(renewMark(() => fresh, { stamp: old }), fresh);
+  assert.equal(renewMark(() => `${A} ${NOW}`, { stamp: `${B} ${NOW}` }), `${A} ${NOW}`);  // a tie: storage
+  assert.equal(renewMark(() => fresh, { stamp: 'no time' }), fresh);
+});

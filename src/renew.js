@@ -18,9 +18,13 @@ function renewDue(mark, next, now) {
 }
 
 /* The mark, from wherever it could be written: sessionStorage (read() may throw where storage is blocked) or, where
-   only reading works or nothing does, the history step's state. */
+   only reading works or nothing does, the history step's state. With one in each (storage took writes once and then
+   stopped), the later try counts: an old mark in storage must not hide the one just written to the history step. */
 function renewMark(read, state) {
-  var mark = null;
-  try { mark = read(); } catch (e) {}
-  return mark || (state && state.stamp) || null;
+  var stored = null;
+  try { stored = read(); } catch (e) {}
+  var stepped = (state && state.stamp) || null;
+  if (!stored || !stepped) return stored || stepped || null;
+  var at = function (mark) { return Number(String(mark).split(' ')[1]) || 0; };
+  return at(stepped) > at(stored) ? stepped : stored;
 }
