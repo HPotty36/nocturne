@@ -47,7 +47,7 @@ class DataTests(unittest.TestCase):
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         root = helpers.make_site(tmp)
-        data = photolib.load_data(root); photolib.save_data(root, data)
+        data = photolib.load_data(root); helpers.save_data(root, data)
         self.assertEqual(photolib.load_data(root), data)
         self.assertEqual(photolib.listed(data), {"a1", "a2", "n1"})
 

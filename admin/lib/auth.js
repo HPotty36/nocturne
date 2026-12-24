@@ -95,7 +95,7 @@ export function saveLogin(storage, login) {
 export function takeLogin(storage) {
   const text = recall(storage, LOGIN_KEY);
   forget(storage, LOGIN_KEY);
-  let login = null;
+  let login;
   try {
     login = JSON.parse(text);
   } catch {

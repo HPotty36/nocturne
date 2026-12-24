@@ -8,10 +8,7 @@ NOW = datetime(2026, 10, 6, 12, 0, tzinfo=timezone.utc)
 def ago(s): return queue_items.iso(NOW - timedelta(seconds=s))
 class QueueTests(unittest.TestCase):
     def item(self, **kw):
-        return {**queue_items.new_item("a", kind="new", grayscale=False, now=NOW), **kw}
-    def test_new_item(self):
-        it = queue_items.new_item("redraft-a1", kind="redraft", grayscale=False, now=NOW, file="a1")
-        self.assertEqual((it["status"], it["uploaded_at"], it["file"], it["by"]), ("waiting", "2026-10-06T12:00:00Z", "a1", None))
+        return {**helpers.new_item("a", kind="new", grayscale=False, now=NOW), **kw}
     def test_pc(self):
         self.assertTrue(queue_items.can_take(self.item(uploaded_at=ago(400)), NOW, "pc"))
         self.assertTrue(queue_items.can_take(self.item(status="github", claimed_at=ago(601)), NOW, "pc"))  # stale: however new the upload
@@ -35,7 +32,7 @@ class QueueTests(unittest.TestCase):
 
 class EdgeTests(unittest.TestCase):
     def item(self, **kw):
-        return {**queue_items.new_item("a", kind="new", grayscale=False, now=NOW), **kw}
+        return {**helpers.new_item("a", kind="new", grayscale=False, now=NOW), **kw}
     def test_boundaries(self):
         self.assertFalse(queue_items.is_stale(self.item(status="pc", claimed_at=ago(600)), NOW))
         self.assertTrue(queue_items.is_stale(self.item(status="pc", claimed_at=ago(601)), NOW))

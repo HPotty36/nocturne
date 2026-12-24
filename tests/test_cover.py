@@ -231,7 +231,7 @@ class MainTests(RepoCase):
         with mock.patch.dict(os.environ, env), mock.patch.object(cover, "GitHub", lambda token: GitHub(token, api=self.fake.url)), \
                 mock.patch.object(curator, "claude_pick_cover", picker or FakePicker({"file": "n1", "focus": [0.2, 0.7], "model": "m"})), \
                 contextlib.redirect_stdout(stdout):
-            code = cover.main([])
+            code = cover.main()
         return code, stdout.getvalue(), out.read_text(encoding="utf-8") if out.exists() else ""
 
     def test_main_picks(self):

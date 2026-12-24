@@ -1,5 +1,5 @@
 // Queue item rules for the admin page: the item.json shape, the status text shown to a person, retry and discard.
-// DOM-free ES module, no I/O; time is passed in as milliseconds. newItem mirrors new_item in scripts/queue_items.py
+// DOM-free ES module, no I/O; time is passed in as milliseconds. new_item in tests/helpers.py mirrors newItem
 // (same keys in the same order, same timestamp format).
 
 /** "YYYY-MM-DDTHH:MM:SSZ" in UTC; milliseconds are cut off, like Python's strftime. */
@@ -40,7 +40,7 @@ export const STALE_SECONDS = 600;
  * Claimed by pc or github more than STALE_SECONDS before `now` (ms)? As is_stale in scripts/queue_items.py, a claim
  * without a time counts as stale; so does one whose time cannot be read (no worker will take that item again).
  */
-export function isStale(item, now) {
+function isStale(item, now) {
   if (item.status !== 'pc' && item.status !== 'github') return false;
   return !item.claimed_at || !(now - Date.parse(item.claimed_at) <= STALE_SECONDS * 1000);
 }

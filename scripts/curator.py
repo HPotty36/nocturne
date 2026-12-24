@@ -24,7 +24,6 @@ CLAUDE_MAX_TOKENS = 16000  # room for the thinking Opus 5.5 always does; the rep
 CLAUDE_TIMEOUT = 120  # seconds for one request
 CLAUDE_RETRIES = 2  # the SDK retries 429, 5xx and dropped connections itself; a failure after that is the caller's
 TIMEOUT = 300  # seconds for one generate call
-CONFIDENT = 0.8  # room confidence at or above this is trusted without a second look
 ATTEMPTS = 3  # this PC's Ollama sometimes drops a request right after generating; a retry works
 TITLE_MAX = 40  # characters; the prompt asks for 2 to 8, this only stops a rambling reply
 ALT_MAX = 200  # characters, before ", 흑백 사진" is added

@@ -1,4 +1,5 @@
-"""Queue item rules: what an upload waiting in queue/<name>/item.json looks like and who may take it.
+"""Queue item rules: who may take an upload waiting in queue/<name>/item.json, and how taking it changes it. The admin
+page writes the item (newItem in admin/lib/queue.js).
 
 Pure functions, no I/O. Time is always passed in. The sha-guarded write of the claim lives in the worker.
 GitHub (Claude, then e4b) takes a waiting upload at once; the PC helper only one nobody took for PC_WAIT_SECONDS.
@@ -19,12 +20,6 @@ def iso(dt):
 
 def parse_iso(s):
     return datetime.strptime(s, _FORMAT).replace(tzinfo=timezone.utc)
-
-
-def new_item(name, *, kind, grayscale, now, date=None, camera=None, file=None):
-    """item.json of a fresh upload; kind is "new" or "redraft" (then `file` is the photo to rewrite)."""
-    return {"name": name, "kind": kind, "file": file, "uploaded_at": iso(now), "date": date, "camera": camera,
-            "grayscale": grayscale, "status": "waiting", "claimed_at": None, "by": None, "error": None}
 
 
 def _age(stamp, now):

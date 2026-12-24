@@ -152,8 +152,8 @@ def _record_tried(gh, todo, seen, cover):
     gh.commit_files(REPO, NOT_PICKED, build)
 
 
-def main(argv=None):
-    """Run once for draft.yml; see the module docstring. argv is not read (there are no options)."""
+def main():
+    """Run once for draft.yml; see the module docstring."""
     token = os.environ.get("GITHUB_TOKEN")
     if not token:
         print("GITHUB_TOKEN이 없어요", file=sys.stderr)

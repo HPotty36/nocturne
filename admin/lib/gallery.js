@@ -26,7 +26,7 @@ export class GalleryError extends Error {
 // 2-space indent, every rooms[*].photos[*] element on one line, Korean left unescaped, final newline.
 
 const PHOTO_PATH = ['rooms', '*', 'photos', '*'];
-export const COVER_KEYS = ['cover', 'cover_focus', 'cover_pick']; // the cover, where to crop it, who picked it: right after "site"
+const COVER_KEYS = ['cover', 'cover_focus', 'cover_pick']; // the cover, where to crop it, who picked it: right after "site"
 const ONE_LINE = [PHOTO_PATH, ['cover_focus'], ['cover_pick']];
 const isOneLine = (path) => ONE_LINE.some((one) => path.length === one.length && path.every((part, i) => part === one[i]));
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);

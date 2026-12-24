@@ -32,7 +32,7 @@ const NAME_TAKEN = '같은 이름의 사진이 이미 있어요';
 const BUSY_NOW = '지금은 버릴 수 없어요. AI가 보는 중이에요';
 
 /** Something the queue cannot do right now; the message is shown to the person. */
-export class QueueError extends Error {
+class QueueError extends Error {
   constructor(message) {
     super(message);
     this.name = 'QueueError';
@@ -1127,12 +1127,12 @@ async function act(v, node, busyText, task) {
     return { ok: false };
   } finally {
     if (v === view) draw(v);
-    keepFocus(v, node);
+    keepFocus(node);
   }
 }
 
 /** A button that was just pressed may be gone now (the state moved on): the focus goes to what the card says now. */
-function keepFocus(v, node) {
+function keepFocus(node) {
   const active = document.activeElement;
   if (!node.li.isConnected || !(active === document.body || (node.box.contains(active) && active.closest('[hidden]')))) return;
   (node.msg.textContent ? node.msg : node.status).focus();

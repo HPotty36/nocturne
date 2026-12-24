@@ -118,7 +118,7 @@ class BuildTests(unittest.TestCase):
             data = photolib.load_data(self.root)
             if value is None: data.pop("cover_focus", None)
             else: data["cover_focus"] = value
-            photolib.save_data(self.root, data)
+            helpers.save_data(self.root, data)
             if want: self.assertIn(want, style())
             else: self.assertNotIn("--fx", style())
 
@@ -137,7 +137,7 @@ class BuildTests(unittest.TestCase):
         for raw in "&# \"":
             self.assertNotIn(raw, text)
         self.assertEqual(urllib.parse.unquote(text), "".join(sorted(set('NocturneA&B "#1"River밤Night'))))
-        photolib.save_data(self.root, data)
+        helpers.save_data(self.root, data)
         self.assertNotIn('"#1"', re.search(r'<link rel="stylesheet" href="[^"]*wght@300[^"]*"', self.html()).group(0))
 
     def test_cover_missing(self):
@@ -145,13 +145,13 @@ class BuildTests(unittest.TestCase):
             data = photolib.load_data(self.root)
             if value is None: data.pop("cover", None)
             else: data["cover"] = value
-            photolib.save_data(self.root, data)
+            helpers.save_data(self.root, data)
             self.assertNotIn('<figure class="cover">', self.html())
 
     def test_empty_room(self):
         data = photolib.load_data(self.root)
         data["rooms"].append({"id": "new", "name": "새 방", "name_en": "New", "note": "n", "photos": []})
-        photolib.save_data(self.root, data)
+        helpers.save_data(self.root, data)
         html = self.html()
         self.assertIn('<h2>새 방</h2><p class="room-meta"><span class="room-count">0점</span></p></header><div class="hang">', html)
         self.assertIn('<li><a href="#new">새 방</a></li>', html)
@@ -209,7 +209,7 @@ class BuildTests(unittest.TestCase):
         self.assertEqual((self.root / "version.txt").read_text(encoding="utf-8"), stamp)
         data = photolib.load_data(self.root)
         data["rooms"][0]["photos"][0]["title"] += " 2"
-        photolib.save_data(self.root, data)
+        helpers.save_data(self.root, data)
         build.build(self.root)  # a changed title: another stamp
         self.assertNotEqual((self.root / "version.txt").read_text(encoding="utf-8"), stamp)
 
@@ -224,7 +224,7 @@ class BuildTests(unittest.TestCase):
         data["cover_pick"] = {"by": "person"}
         data["rooms"][0]["note"] += " 2"
         data["rooms"][0]["photos"][1]["ai"]["confidence"] = 0.9
-        photolib.save_data(self.root, data)
+        helpers.save_data(self.root, data)
         self.assertEqual(self.stamp(), stamp)
 
     def test_stamp_follows_the_build_s_own_text(self):
@@ -301,7 +301,7 @@ class BuildTests(unittest.TestCase):
 
     def test_escapes_text(self):
         data = photolib.load_data(self.root); data["rooms"][0]["photos"][1]["title"] = "<b>&"
-        photolib.save_data(self.root, data)
+        helpers.save_data(self.root, data)
         self.assertIn("&lt;b&gt;&amp;", self.html())
 
     def test_missing_photo_file(self):
@@ -375,11 +375,11 @@ class PwaTests(unittest.TestCase):
         first = self.version()
         self.assertEqual(self.version(), first)  # the same site gives the same version
         data = photolib.load_data(self.root); data["rooms"][1]["photos"][0]["title"] = "다른 제목"
-        photolib.save_data(self.root, data)
+        helpers.save_data(self.root, data)
         second = self.version()
         self.assertNotEqual(second, first)
         data["rooms"][1]["photos"][0]["alt_en"] = "Another payphone"  # only the English page changes
-        photolib.save_data(self.root, data)
+        helpers.save_data(self.root, data)
         self.assertNotEqual(self.version(), second)
 
     def test_sw_version_covers_icons(self):
@@ -399,7 +399,7 @@ class PwaTests(unittest.TestCase):
             data = photolib.load_data(self.root)
             if value is None: data.pop("cover", None)
             else: data["cover"] = value
-            photolib.save_data(self.root, data)
+            helpers.save_data(self.root, data)
             self.assertEqual(self.cover(), "")
 
     def test_sw_template_marks(self):

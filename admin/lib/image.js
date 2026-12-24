@@ -10,7 +10,7 @@ import { ImageError, UNREADABLE, stripJpegMetadata } from './jpeg.js';
 export { ImageError }; // defined in jpeg.js, which this module builds on and which has to stay free of the DOM
 
 /** name -> [long edge in px, JPEG quality]. Same sizes as SIZES in scripts/photolib.py. */
-export const SIZES = { full: [2400, 0.84], thumb: [1000, 0.78] };
+const SIZES = { full: [2400, 0.84], thumb: [1000, 0.78] };
 
 const GRAY_SAMPLE_EDGE = 256; // long edge of the downsized copy that is measured, as in photolib.py
 const EXIF_HEAD_BYTES = 262144; // the EXIF block sits in the first bytes of a JPEG

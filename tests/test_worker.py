@@ -119,7 +119,7 @@ class FakeRepo:
     def put_item(self, name, **kw):
         """queue/<name>/ as the admin page uploads it: full.jpg, thumb.jpg and item.json in one commit.
         Uploaded at UPLOADED unless `uploaded_at` says otherwise, so either worker may take it."""
-        item = {**queue_items.new_item(name, kind="new", grayscale=False, now=UPLOADED), **kw}
+        item = {**helpers.new_item(name, kind="new", grayscale=False, now=UPLOADED), **kw}
         shade = sum(name.encode()) % 200
         self.full_bytes[name] = self.jpeg((600, 400), (shade, 90, 40))
         self.thumb_bytes[name] = self.jpeg((300, 200), (shade, 90, 40))
@@ -185,7 +185,7 @@ class WorkerTests(FakeRepo, unittest.TestCase):
         self.w.by = "github"
         self.assertEqual(self.w.takeable(), ["b", "a", "c"])
     def test_redraft(self):
-        self.fake.put_file(R, "queue/redraft-n1/item.json", json.dumps(queue_items.new_item("redraft-n1", kind="redraft", grayscale=False, now=UPLOADED, file="n1")).encode())
+        self.fake.put_file(R, "queue/redraft-n1/item.json", json.dumps(helpers.new_item("redraft-n1", kind="redraft", grayscale=False, now=UPLOADED, file="n1")).encode())
         self.assertEqual(self.w.process("redraft-n1"), "published")
         _, p = photolib.find_photo(self.photos(), "n1")
         self.assertEqual((p["title"], p["title_en"], p["alt_en"], p["ai"]["fields"]),
@@ -299,7 +299,7 @@ class PublishTests(FakeRepo, unittest.TestCase):
         self.assertEqual(self.w.process("a"), "skipped")
         self.assertEqual((self.fake.read_file(R, "src/photos.json"), self.fake.read_file(R, "photos/full/a.jpg")), (data, None))
     def test_redraft_keeps_room_and_confidence(self):
-        self.fake.put_file(R, "queue/redraft-a2/item.json", dump_json(queue_items.new_item("redraft-a2", kind="redraft", grayscale=False, now=UPLOADED, file="a2")).encode("utf-8"))
+        self.fake.put_file(R, "queue/redraft-a2/item.json", dump_json(helpers.new_item("redraft-a2", kind="redraft", grayscale=False, now=UPLOADED, file="a2")).encode("utf-8"))
         self.fake.put_file(R, "photos/thumb/a2.jpg", self.jpeg((300, 200), (90, 90, 90)))
         seen = []
         self.w.drafter = recording(seen)
@@ -312,14 +312,14 @@ class PublishTests(FakeRepo, unittest.TestCase):
         self.assertEqual(self.messages(2), ["AI 설명 다시 쓰기: 초안", "대기열: redraft-a2 PC가 맡음"])
         self.assertEqual((self.queue_files("redraft-a2"), list(self.work.iterdir())), ([], []))
     def test_redraft_of_a_photo_taken_down_before(self):
-        self.fake.put_file(R, "queue/redraft-zz/item.json", dump_json(queue_items.new_item("redraft-zz", kind="redraft", grayscale=False, now=UPLOADED, file="zz")).encode("utf-8"))
+        self.fake.put_file(R, "queue/redraft-zz/item.json", dump_json(helpers.new_item("redraft-zz", kind="redraft", grayscale=False, now=UPLOADED, file="zz")).encode("utf-8"))
         data = self.fake.read_file(R, "src/photos.json")
         self.assertEqual(self.w.process("redraft-zz"), "published")
         self.assertEqual((self.w.drafter.calls, self.queue_files("redraft-zz")), (0, []))
         self.assertEqual(self.fake.read_file(R, "src/photos.json"), data)
         self.assertEqual(self.messages(1), ["AI 설명 다시 쓰기: zz"])
     def test_redraft_of_a_photo_taken_down_while_drafting(self):
-        self.fake.put_file(R, "queue/redraft-n1/item.json", dump_json(queue_items.new_item("redraft-n1", kind="redraft", grayscale=False, now=UPLOADED, file="n1")).encode("utf-8"))
+        self.fake.put_file(R, "queue/redraft-n1/item.json", dump_json(helpers.new_item("redraft-n1", kind="redraft", grayscale=False, now=UPLOADED, file="n1")).encode("utf-8"))
         def taken_down(*a, **kw):
             d = self.photos(); d["rooms"][1]["photos"] = []
             self.fake.put_files(R, {"src/photos.json": photolib.dumps_data(d).encode("utf-8"), "photos/thumb/n1.jpg": None})
@@ -409,7 +409,7 @@ class FailureTests(FakeRepo, unittest.TestCase):
         self.w.gh.get_bytes = gone_first
         self.assert_failed("a", "대기열 사진 파일이 없어요")
     def test_unreadable_picture(self):
-        self.fake.put_file(R, "queue/redraft-n1/item.json", dump_json(queue_items.new_item("redraft-n1", kind="redraft", grayscale=False, now=UPLOADED, file="n1")).encode("utf-8"))
+        self.fake.put_file(R, "queue/redraft-n1/item.json", dump_json(helpers.new_item("redraft-n1", kind="redraft", grayscale=False, now=UPLOADED, file="n1")).encode("utf-8"))
         self.fake.put_file(R, "photos/thumb/n1.jpg", b"not a jpeg")
         data = self.fake.read_file(R, "src/photos.json")
         self.assert_failed("redraft-n1", "사진을 읽을 수 없어요")
@@ -528,7 +528,7 @@ class HandoffTests(FakeRepo, unittest.TestCase):
 
     def test_a_redraft_is_handed_off_too(self):
         # requested this moment: GitHub takes it at once
-        self.fake.put_file(R, "queue/redraft-n1/item.json", dump_json(queue_items.new_item("redraft-n1", kind="redraft", grayscale=False, now=NOW, file="n1")).encode("utf-8"))
+        self.fake.put_file(R, "queue/redraft-n1/item.json", dump_json(helpers.new_item("redraft-n1", kind="redraft", grayscale=False, now=NOW, file="n1")).encode("utf-8"))
         claude = self.github(failing("Claude API 요청이 너무 많아요"), "handoff", model="claude-opus-5-5")
         self.assertEqual(claude.process("redraft-n1"), "handed off")
         self.assertEqual((self.item("redraft-n1")["status"], self.item("redraft-n1")["error"]), ("waiting", "Claude API 요청이 너무 많아요"))
@@ -628,7 +628,7 @@ class RedraftEditTests(FakeRepo, unittest.TestCase):
     """A redraft replaces only the texts a person has not changed since the request was read (ruling R16)."""
 
     def redraft(self, file, edit):
-        self.fake.put_file(R, f"queue/redraft-{file}/item.json", dump_json(queue_items.new_item(f"redraft-{file}", kind="redraft", grayscale=False, now=UPLOADED, file=file)).encode("utf-8"))
+        self.fake.put_file(R, f"queue/redraft-{file}/item.json", dump_json(helpers.new_item(f"redraft-{file}", kind="redraft", grayscale=False, now=UPLOADED, file=file)).encode("utf-8"))
         def edited_meanwhile(*a, **kw):
             d = self.photos(); edit(photolib.find_photo(d, file)[1])
             self.fake.put_file(R, "src/photos.json", photolib.dumps_data(d).encode("utf-8"))

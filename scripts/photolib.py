@@ -4,9 +4,7 @@ Used by prepare_photos.py and by the admin tools. Dependencies: standard library
 """
 import hashlib
 import json
-import os
 import re
-import tempfile
 from pathlib import Path
 
 from PIL import ExifTags, Image, ImageOps
@@ -163,19 +161,6 @@ def _data_path(root):
 
 def load_data(root):
     return json.loads(_data_path(root).read_text(encoding="utf-8"))
-
-
-def save_data(root, data):
-    """Write photos.json through a temporary file in the same folder, so a crash never leaves half a file."""
-    path = _data_path(root)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix="photos.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
-            f.write(dumps_data(data))
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
 
 
 def listed(data):

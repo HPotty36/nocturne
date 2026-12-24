@@ -29,7 +29,7 @@ scripts/
   prepare_photos.py      originals/ 의 원본을 웹용 사본으로 변환 (명령줄 흐름)
   curator.py             Claude API나 Ollama에게 방·제목·설명(한국어와 영어) 초안 요청, 확신도, alt 후처리, Claude의 대표 사진 고르기
   cover.py               대표 사진 고르기: 전시 중인 사진이 바뀌면 Claude가 대표와 자를 중심을 다시 고름 (draft.yml)
-  queue_items.py         item.json 형식과 누가 맡을 수 있는지 규칙
+  queue_items.py         누가 맡을 수 있는지, 맡으면 item.json이 어떻게 바뀌는지 규칙 (새 item.json은 관리 페이지가 쓴다)
   github_api.py          표준 urllib GitHub 클라이언트 (파일 읽기·쓰기, 한 커밋 쓰기)
   worker.py              대기열 항목 맡기 -> 초안 -> 한 커밋 게시, 다듬기; Actions용 --check / --run (--ai claude|ollama)
   pc_helper.py           집 PC에서 도는 도우미 (20초마다 대기열, 한가하면 30분마다 다듬기)

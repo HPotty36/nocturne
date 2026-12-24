@@ -152,7 +152,7 @@ def make_site(tmp):
     for name in ("template.html", "sw.js", "redirect.js", "renew.js"):
         shutil.copy(ROOT / "src" / name, tmp / "src" / name)
     shutil.copytree(ROOT / "icons", tmp / "icons", dirs_exist_ok=True)
-    (tmp / "src" / "photos.json").write_text(photolib.dumps_data(SITE), encoding="utf-8", newline="\n")
+    save_data(tmp, SITE)
     for room in SITE["rooms"]:
         for photo in room["photos"]:
             sizes = ((photolib.thumb_path(tmp, photo["file"]), (300, 200)), (photolib.full_path(tmp, photo["file"]), (600, 400)))
@@ -160,6 +160,22 @@ def make_site(tmp):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 make_jpeg(path, size)
     return tmp
+
+
+def save_data(root, data):
+    """Write data as root's src/photos.json, in the canonical format."""
+    import photolib
+
+    (Path(root) / "src" / "photos.json").write_text(photolib.dumps_data(data), encoding="utf-8", newline="\n")
+
+
+def new_item(name, *, kind, grayscale, now, file=None):
+    """item.json of a fresh upload, as newItem in admin/lib/queue.js writes it; kind is "new" or "redraft" (then `file` is
+    the photo to rewrite)."""
+    import queue_items
+
+    return {"name": name, "kind": kind, "file": file, "uploaded_at": queue_items.iso(now), "date": None, "camera": None,
+            "grayscale": grayscale, "status": "waiting", "claimed_at": None, "by": None, "error": None}
 
 
 class FakeAI:
